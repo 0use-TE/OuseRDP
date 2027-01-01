@@ -13,7 +13,11 @@ import android.view.MotionEvent;
 import android.graphics.Rect;
 import android.widget.FrameLayout;
 import android.widget.ImageButton;
-import android.widget.PopupMenu;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import com.google.android.material.button.MaterialButton;
+import com.google.android.material.dialog.MaterialAlertDialogBuilder;
+import com.iiordanov.bVNC.KeyboardRules;
 import android.widget.TextView;
 import android.view.View;
 import android.content.Context;
@@ -28,6 +32,15 @@ import com.undatech.opaque.RdpCommunicator;
 
 public final class SessionActivity extends RemoteCanvasActivity {
     private ImageButton controls;
+    private SessionPerformance performance;
+    private boolean preferNative, three, compatibleGesture, invalidGesture;
+    private float threeX, threeY, dx, dy;
+    private long threeTime;
+    private int fingerId;
+    private androidx.appcompat.app.AlertDialog panel;
+    private android.content.SharedPreferences options() {
+        return getSharedPreferences(Constants.generalSettingsTag, MODE_PRIVATE);
+    }
     private NativeTouchInput nativeTouch;
     private TextView connectionStatus;
     private TextView keyboardStatus;
@@ -52,6 +65,7 @@ public final class SessionActivity extends RemoteCanvasActivity {
             RdpCommunicator backend = rdp();
             if (backend == null) { sessionHandler.postDelayed(this, 250); return; }
             attachedBackend = backend;
+            updatePerformance();
             backend.setSessionVisible(sessionVisible);
             updateDisplay();
             if (getSharedPreferences(Constants.generalSettingsTag, Context.MODE_PRIVATE).getBoolean("ouseBackgroundConnection", true)) {
@@ -78,7 +92,18 @@ public final class SessionActivity extends RemoteCanvasActivity {
     }
     void showConnectionState(RdpCommunicator.ConnectionState state, int attempt, int delay) {
         if (isDestroyed() || connectionStatus == null) return;
+        if (state != RdpCommunicator.ConnectionState.CONNECTED) {
+            if (state == RdpCommunicator.ConnectionState.RECONNECTING
+                    || state == RdpCommunicator.ConnectionState.WAITING_FOR_NETWORK)
+                getCanvas().holdRecoveryFrame();
+            if (nativeTouch != null) nativeTouch.cancel();
+            releaseRemoteInputs();
+        }
         if (state == RdpCommunicator.ConnectionState.CONNECTED && displayResize != null) {
+            getCanvas().recoveryConnected();
+            String profile = getIntent().getStringExtra("ouseProfile");
+            if (profile != null) getSharedPreferences("ouseProfiles", MODE_PRIVATE).edit()
+                    .putLong("time:" + profile, System.currentTimeMillis()).apply();
             displayResize.reconnect();
             updateDisplay();
         }
@@ -152,15 +177,18 @@ public final class SessionActivity extends RemoteCanvasActivity {
         background.setColor(0xCC172231);
         background.setCornerRadius(dp(22));
         controls.setBackground(new RippleDrawable(ColorStateList.valueOf(0x55FFFFFF), background, null));
+        controls.setContentDescription("会话控制，拖动吸边，长按切换键盘");
         controls.setOnClickListener(view -> showControls());
+        controls.setOnLongClickListener(view -> { toggleRouting(); return true; });
 
-        canvas.addView(controls, new FrameLayout.LayoutParams(dp(44), dp(44), Gravity.TOP | Gravity.START));
+        canvas.addView(controls, new FrameLayout.LayoutParams(dp(48), dp(48), Gravity.TOP | Gravity.START));
         new SessionControlsPosition(canvas, controls, dp(12));
         connectionStatus = new TextView(this);
-        connectionStatus.setTextSize(20);
+        connectionStatus.setTextSize(15);
         connectionStatus.setTextColor(0xFFFFFFFF);
         connectionStatus.setBackgroundColor(0xE6172231);
-        connectionStatus.setPadding(dp(20), dp(12), dp(20), dp(12));
+        connectionStatus.setPadding(dp(18), dp(10), dp(18), dp(10));
+        connectionStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         connectionStatus.setText("正在连接远程桌面");
         connectionStatus.setOnClickListener(view -> {
             RdpCommunicator backend = rdp();
@@ -177,59 +205,187 @@ public final class SessionActivity extends RemoteCanvasActivity {
         keyboardStatus.setText("键盘：安卓 · Ctrl+Alt+F12 返回 Windows");
         keyboardStatus.setVisibility(View.GONE);
         canvas.addView(keyboardStatus, new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL));
+        TextView metrics = new TextView(this);
+        metrics.setTextColor(0xFFFFFFFF);
+        metrics.setTextSize(13);
+        metrics.setBackgroundColor(0xD9172231);
+        metrics.setPadding(dp(10), dp(6), dp(10), dp(6));
+        metrics.setVisibility(View.GONE);
+        FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.START);
+        params.bottomMargin = dp(68);
+        params.leftMargin = dp(12);
+        canvas.addView(metrics, params);
+        performance = new SessionPerformance(metrics, getCanvas());
         sessionHandler.post(attachSession);
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED)
             requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 190);
     }
 
+    private void updatePerformance() {
+        if (performance == null) return;
+        if (sessionVisible && options().getBoolean("ousePerformance", false)) performance.start(rdp());
+        else performance.stop();
+    }
+
+    private void toggleRouting() {
+        WindowsKeyCaptureService.route(this, !WindowsKeyCaptureService.isAndroidKeyboardMode(this));
+        android.widget.Toast.makeText(this, mode(), android.widget.Toast.LENGTH_SHORT).show();
+    }
+
+    private String mode() {
+        if (WindowsKeyCaptureService.isAndroidKeyboardMode(this)) return "键盘 · Android";
+        return KeyboardRules.prefs(this).getBoolean(KeyboardRules.CUSTOM, false) ? "键盘 · 自定义" : "键盘 · Windows";
+    }
+
+    private void chooseRouting() {
+        new MaterialAlertDialogBuilder(this).setTitle("键盘路由")
+                .setItems(new String[]{"Windows", "Android", "自定义映射", "检测与编辑映射"}, (d,i) -> {
+                    if (i == 3) { startActivity(new Intent(this, KeyboardActivity.class)); return; }
+                    if (i != 1) KeyboardRules.prefs(this).edit().putBoolean(KeyboardRules.CUSTOM, i == 2).apply();
+                    WindowsKeyCaptureService.route(this, i == 1);
+                    if (i == 2 && !WindowsKeyCaptureService.isConnected())
+                        KeyboardServiceHealth.showRecovery(this);
+                }).show();
+    }
+
+    private void chord(int... keys) {
+        RdpCommunicator backend = rdp();
+        if (backend == null || !backend.isInNormalProtocol()) return;
+        releaseRemoteInputs();
+        backend.sendShortcut(keys);
+    }
+
+    private void buttons(LinearLayout parent, Object... items) {
+        LinearLayout row = new LinearLayout(this);
+        parent.addView(row, new LinearLayout.LayoutParams(-1, -2));
+        for (int i = 0; i < items.length; i += 2) {
+            MaterialButton button = new MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle);
+            button.setAllCaps(false);
+            button.setMinWidth(0);
+            button.setTextSize(14);
+            button.setPadding(dp(3), dp(8), dp(3), dp(8));
+            button.setText((String) items[i]);
+            Runnable action = (Runnable) items[i+1];
+            button.setEnabled(action != null);
+            button.setOnClickListener(v -> { panel.dismiss(); action.run(); });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1);
+            lp.setMargins(dp(3), 0, dp(3), 0);
+            row.addView(button, lp);
+        }
+    }
+
     private void showControls() {
+        if (panel != null && panel.isShowing()) return;
         if (nativeTouch != null) nativeTouch.cancel();
-        PopupMenu menu = new PopupMenu(this, controls);
-        menu.getMenu().add(WindowsKeyCaptureService.isAndroidKeyboardMode(this)
-                ? "键盘：安卓" : "键盘：Windows").setEnabled(false);
-        RdpCommunicator rdp = rdp();
-        menu.getMenu().add(R.string.ouse_shared_folder).setOnMenuItemClickListener(item -> {
-            releaseRemoteInputs();
-            startActivity(new Intent(this, SharedFolderActivity.class));
-            return true;
+        releaseRemoteInputs();
+        RdpCommunicator backend = rdp();
+        boolean live = backend != null && backend.isInNormalProtocol();
+        boolean stats = options().getBoolean("ousePerformance", false);
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout column = new LinearLayout(this);
+        column.setOrientation(LinearLayout.VERTICAL);
+        column.setPadding(dp(16), dp(8), dp(16), dp(12));
+        scroll.addView(column);
+        TextView state = new TextView(this);
+        state.setTextSize(14);
+        state.setPadding(dp(4), 0, 0, dp(10));
+        state.setText((live ? "已连接" : "未连接") + "  ·  " +
+                (preferNative && live && backend.isNativeTouchReady() ? "原生触摸" : "兼容手势")
+                + "\n" + KeyboardRules.shortcut(this) + " 或长按悬浮球切换键盘");
+        column.addView(state);
+        buttons(column, mode(), (Runnable) this::chooseRouting, preferNative ? "切换到鼠标" : "优先原生触摸", (Runnable) () -> {
+            preferNative = !preferNative;
+            options().edit().putBoolean("ouseNative", preferNative).apply();
+            getCanvas().setNativeTouchMode(false);
         });
-        menu.getMenu().add(R.string.ouse_copy_image).setEnabled(rdp != null && rdp.canCopyImage() && !imageClipboard.busy())
-                .setOnMenuItemClickListener(item -> {
-                    imageTarget = rdp;
-                    imageTargetSession = rdp.clipboardSession();
-                    releaseRemoteInputs();
-                    try {
-                        imagePicker.launch(new androidx.activity.result.PickVisualMediaRequest.Builder()
-                                .setMediaType(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly.INSTANCE).build());
-                    } catch (android.content.ActivityNotFoundException error) {
-                        imageTarget = null; imageTargetSession = 0;
-                        android.widget.Toast.makeText(this, R.string.ouse_image_picker_failed, android.widget.Toast.LENGTH_SHORT).show();
-                    }
-                    return true;
-                });
-        menu.getMenu().add("立即重连").setEnabled(rdp != null && !rdp.isInNormalProtocol() && !rdp.isAuthenticationFailure() && !rdp.isClosed()).setOnMenuItemClickListener(item -> { rdp.retryConnectionNow(); return true; });
-        menu.getMenu().add(rdp != null && rdp.isNativeTouchReady() ? "原生触摸：已连接" : "原生触摸：未连接，使用兼容操作").setEnabled(false);
-        menu.getMenu().add(R.string.ouse_settings)
-                .setOnMenuItemClickListener(item -> {
-                    startActivity(new Intent(this, SettingsActivity.class));
-                    return true;
-                });
-        menu.getMenu().add(R.string.ouse_windows_keyboard)
-                .setOnMenuItemClickListener(item -> {
-                    showRemoteWindowsKeyboard();
-                    return true;
-                });
-        menu.getMenu().add(R.string.ouse_send_alt_f4)
-                .setOnMenuItemClickListener(item -> {
-                    sendRemoteAltF4();
-                    return true;
-                });
-        menu.getMenu().add(R.string.ouse_disconnect)
-                .setOnMenuItemClickListener(item -> {
-                    finish();
-                    return true;
-                });
-        menu.show();
+        if (live) {
+            buttons(column, "Win", (Runnable) () -> chord(0x15B), "Esc", (Runnable) () -> chord(27),
+                    "Tab", (Runnable) () -> chord(9), "F1–F12", (Runnable) this::functionKeys);
+            buttons(column, "Alt+Tab", (Runnable) () -> chord(0xA4,9), "Alt+F4", (Runnable) this::sendRemoteAltF4,
+                    "截屏", (Runnable) () -> chord(0x12C));
+            buttons(column, "Ctrl+Alt+Del", (Runnable) () -> chord(0xA2,0xA4,0x12E),
+                    "屏幕键盘", (Runnable) this::showRemoteWindowsKeyboard);
+        }
+        Runnable copy = live && backend.canCopyImage() && !imageClipboard.busy() ? () -> pickImage(backend) : null;
+        buttons(column, "共享文件夹", (Runnable) () -> startActivity(new Intent(this, SharedFolderActivity.class)),
+                "发送图片", copy);
+        buttons(column, stats ? "关闭性能浮层" : "开启性能浮层", (Runnable) () -> {
+            options().edit().putBoolean("ousePerformance", !stats).apply();
+            updatePerformance();
+        }, "显示与设置", (Runnable) () -> startActivity(new Intent(this, SettingsActivity.class)));
+        Runnable retry = backend != null && !live && !backend.isAuthenticationFailure() && !backend.isClosed()
+                ? backend::retryConnectionNow : null;
+        buttons(column, "立即重连", retry, "断开连接", (Runnable) this::finish);
+        panel = new MaterialAlertDialogBuilder(this).setTitle("会话控制").setView(scroll)
+                .setNegativeButton("返回桌面", null).show();
+    }
+
+    private void functionKeys() {
+        String[] names = new String[12];
+        for (int i=0; i<12; i++) names[i] = "F" + (i+1);
+        new MaterialAlertDialogBuilder(this).setTitle("发送功能键").setItems(names,
+                (d,i) -> chord(0x70 + i)).show();
+    }
+
+    private void pickImage(RdpCommunicator rdp) {
+        imageTarget = rdp;
+        imageTargetSession = rdp.clipboardSession();
+        releaseRemoteInputs();
+        try {
+            imagePicker.launch(new androidx.activity.result.PickVisualMediaRequest.Builder()
+                    .setMediaType(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly.INSTANCE).build());
+        } catch (android.content.ActivityNotFoundException error) {
+            imageTarget = null;
+            imageTargetSession = 0;
+            android.widget.Toast.makeText(this, R.string.ouse_image_picker_failed, android.widget.Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void gesture(String action, boolean reverse) {
+        switch (action) {
+            case "keyboard" -> showRemoteWindowsKeyboard();
+            case "tasks" -> chord(0x15B, 9);
+            case "switch" -> {
+                if (reverse) chord(0xA4, 0xA0, 9);
+                else chord(0xA4, 9);
+            }
+            case "panel" -> showControls();
+        }
+    }
+
+    private boolean threeFingers(MotionEvent e) {
+        int action = e.getActionMasked();
+        if (!three && action == MotionEvent.ACTION_POINTER_DOWN && e.getPointerCount() == 3) {
+            MotionEvent cancel = MotionEvent.obtain(e);
+            cancel.setAction(MotionEvent.ACTION_CANCEL);
+            super.dispatchTouchEvent(cancel);
+            cancel.recycle();
+            three = true;
+            invalidGesture = false;
+            threeTime = e.getEventTime();
+            fingerId = e.getPointerId(0);
+            threeX = e.getX();
+            threeY = e.getY();
+            dx = dy = 0;
+        }
+        if (!three) return false;
+        if (e.getPointerCount() > 3) invalidGesture = true;
+        int index = e.findPointerIndex(fingerId);
+        if (index >= 0 && e.getPointerCount() == 3) {
+            dx = e.getX(index) - threeX;
+            dy = e.getY(index) - threeY;
+        }
+        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            three = false;
+            if (action == MotionEvent.ACTION_UP && !invalidGesture) {
+                long duration = e.getEventTime() - threeTime;
+                if (duration < 850 && Math.abs(dx) > dp(64) && Math.abs(dx) > 2 * Math.abs(dy))
+                    gesture(options().getString("ouseThreeSwipe", "switch"), dx > 0);
+                else if (duration < 350 && Math.hypot(dx,dy) < dp(18))
+                    gesture(options().getString("ouseThreeTap", "keyboard"), false);
+            }
+        }
+        return true;
     }
 
     @Override
@@ -244,7 +400,11 @@ public final class SessionActivity extends RemoteCanvasActivity {
                 if (controls != null) controls.getGlobalVisibleRect(button);
                 boolean inside = area.contains((int) event.getRawX(), (int) event.getRawY())
                         && !button.contains((int) event.getRawX(), (int) event.getRawY());
-                if (nativeTouch.isActive() || (event.getActionMasked() == MotionEvent.ACTION_DOWN && inside)) {
+                if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                    three = false;
+                    compatibleGesture = inside && !connectionStatus.isShown();
+                }
+                if (nativeTouch.isActive() || (preferNative && event.getActionMasked() == MotionEvent.ACTION_DOWN && compatibleGesture)) {
                     int[] location = new int[2];
                     getCanvas().getLocationOnScreen(location);
                     MotionEvent local = MotionEvent.obtain(event);
@@ -253,8 +413,9 @@ public final class SessionActivity extends RemoteCanvasActivity {
                     boolean handled = rdp != null && nativeTouch.onTouch(local, getCanvas().getZoomFactor(),
                             getCanvas().getAbsX(), getCanvas().getAbsY(), rdp.framebufferWidth(), rdp.framebufferHeight());
                     local.recycle();
-                    if (handled) { getCanvas().setNativeTouchMode(true); return true; }
+                    if (handled) { compatibleGesture = false; getCanvas().setNativeTouchMode(true); return true; }
                 }
+                if (compatibleGesture && threeFingers(event)) return true;
             } else if (event.isFromSource(InputDevice.SOURCE_MOUSE)) {
                 nativeTouch.cancel();
                 getCanvas().setNativeTouchMode(false);
@@ -293,6 +454,7 @@ public final class SessionActivity extends RemoteCanvasActivity {
 
     @Override protected void onStop() {
         sessionVisible = false;
+        if (performance != null) performance.stop();
         if (displayResize != null) displayResize.stop();
         if (getCanvas() != null) getCanvas().setRenderingEnabled(false);
         RdpCommunicator backend = rdp();
@@ -304,11 +466,13 @@ public final class SessionActivity extends RemoteCanvasActivity {
     protected void onPause() {
         if (keyboardHealth != null) keyboardHealth.stop();
         if (nativeTouch != null) nativeTouch.cancel();
+        compatibleGesture = three = false;
         super.onPause();
     }
 
     @Override protected void onResume() {
         super.onResume();
+        preferNative = options().getBoolean("ouseNative", true);
         onKeyboardRoutingChanged(WindowsKeyCaptureService.isAndroidKeyboardMode(this));
         if (keyboardHealth != null) keyboardHealth.start();
         if (displayResize != null) {
@@ -321,7 +485,10 @@ public final class SessionActivity extends RemoteCanvasActivity {
     }
 
     @Override protected void onKeyboardRoutingChanged(boolean androidMode) {
-        if (keyboardStatus != null) keyboardStatus.setVisibility(androidMode ? View.VISIBLE : View.GONE);
+        if (keyboardStatus != null) {
+            keyboardStatus.setText("键盘：Android · " + KeyboardRules.shortcut(this) + " 返回 Windows");
+            keyboardStatus.setVisibility(androidMode ? View.VISIBLE : View.GONE);
+        }
     }
 
     @Override protected boolean keepConnectionAfterActivityDestroyed() {
@@ -329,6 +496,7 @@ public final class SessionActivity extends RemoteCanvasActivity {
     }
 
     @Override protected void onDestroy() {
+        if (panel != null) panel.dismiss();
         if (imageClipboard != null) imageClipboard.close();
         imageTarget = null;
         if (inputDevices != null) inputDevices.unregisterInputDeviceListener(deviceListener);

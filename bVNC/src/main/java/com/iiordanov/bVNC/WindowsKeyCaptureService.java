@@ -70,6 +70,19 @@ public final class WindowsKeyCaptureService extends AccessibilityService
         return session == activity && capture.isAndroidKeyboardMode();
     }
 
+    public interface Detector { boolean inspect(KeyEvent event); }
+    private static java.lang.ref.WeakReference<Detector> detector = new java.lang.ref.WeakReference<>(null);
+
+    public static void listen(Detector target) { detector = new java.lang.ref.WeakReference<>(target); }
+    public static void stopListening(Detector target) { if (detector.get() == target) detector.clear(); }
+
+    public static void route(RemoteCanvasActivity activity, boolean local) {
+        if (session != activity) return;
+        activity.releaseRemoteInputs();
+        capture.setAndroidKeyboardMode(local);
+        activity.onKeyboardRoutingChanged(local);
+    }
+
     @Override
     protected void onServiceConnected() {
         super.onServiceConnected();
@@ -83,20 +96,35 @@ public final class WindowsKeyCaptureService extends AccessibilityService
 
     @Override
     protected boolean onKeyEvent(KeyEvent event) {
+        Detector listener = detector.get();
+        if (listener != null && KeyboardRules.eligible(event) && listener.inspect(event)) return true;
+        return filter(event);
+    }
+
+    static boolean fallback(RemoteCanvasActivity activity, KeyEvent event) {
+        return connectedService == null && session == activity && filter(event);
+    }
+
+    private static boolean filter(KeyEvent event) {
         boolean sessionActive = session != null && session.hasWindowFocus()
                 && session.canSendCapturedKeys();
         if (!sessionActive) {
             capture.releaseKeys(WindowsKeyCaptureService::sendKey);
         }
+        boolean extended = session != null && session.capturesExtendedShortcuts();
         InputDevice device = event.getDevice();
-        boolean physicalKeyboard = event.isFromSource(InputDevice.SOURCE_KEYBOARD)
-                && device != null && !device.isVirtual()
+        boolean physicalKeyboard = extended ? KeyboardRules.eligible(event)
+                : event.isFromSource(InputDevice.SOURCE_KEYBOARD) && device != null && !device.isVirtual()
                 && device.getKeyboardType() == InputDevice.KEYBOARD_TYPE_ALPHABETIC;
+        android.content.SharedPreferences rules = extended && sessionActive && physicalKeyboard
+                ? KeyboardRules.prefs(session) : null;
         boolean previousMode = capture.isAndroidKeyboardMode();
         boolean handled = capture.onKeyEvent(event, sessionActive && physicalKeyboard,
-                session != null && session.capturesExtendedShortcuts(),
-                WindowsKeyCaptureService::sendKey);
+                extended, WindowsKeyCaptureService::sendKey,
+                rules == null ? 0 : KeyboardRules.target(rules, event),
+                rules == null ? KeyEvent.KEYCODE_F12 : rules.getInt(KeyboardRules.SWITCH, KeyEvent.KEYCODE_F12));
         if (session != null && previousMode != capture.isAndroidKeyboardMode()) {
+            session.releaseRemoteInputs();
             session.onKeyboardRoutingChanged(capture.isAndroidKeyboardMode());
         }
         return handled;

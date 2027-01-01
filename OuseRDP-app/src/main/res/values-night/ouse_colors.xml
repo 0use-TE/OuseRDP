@@ -1,0 +1,9 @@
+<resources>
+    <color name="ouse_background">#111722</color>
+    <color name="ouse_surface">#1B2433</color>
+    <color name="ouse_primary">#A8C7FA</color>
+    <color name="ouse_primary_ink">#0E2549</color>
+    <color name="ouse_text">#EFF4FF</color>
+    <color name="ouse_secondary_text">#AEBBD0</color>
+    <bool name="ouse_light_bars">false</bool>
+</resources>

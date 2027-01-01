@@ -16,6 +16,31 @@ import static org.junit.Assert.*;
 @Config(application = Application.class, sdk = 28)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 public class RemoteCanvasLifecycleTest {
+    @Test public void recoveryKeepsDisplayedBufferUntilNewFrame() {
+        var activity = Robolectric.buildActivity(Activity.class).setup().get();
+        activity.setTheme(androidx.appcompat.R.style.Theme_AppCompat);
+        RemoteCanvas canvas = new RemoteCanvas(activity, null);
+        activity.setContentView(canvas);
+        UltraCompactBitmapData old = new UltraCompactBitmapData(16, 16, canvas, true);
+        Bitmap original = old.mbitmap;
+        canvas.myDrawable = old;
+        old.setImageDrawable(canvas);
+        var displayed = canvas.getDrawable();
+        canvas.holdRecoveryFrame();
+        java.util.List<com.undatech.opaque.AbstractDrawableData> retired = ReflectionHelpers.getField(canvas, "retiredDrawables");
+        retired.add(old);
+        canvas.myDrawable = new UltraCompactBitmapData(24, 24, canvas, true);
+        Runnable setter = ReflectionHelpers.getField(canvas, "drawableSetter");
+        setter.run();
+        assertSame(displayed, canvas.getDrawable());
+        assertFalse(original.isRecycled());
+        canvas.recoveryConnected();
+        canvas.finishRecoveryFrame();
+        assertTrue(original.isRecycled());
+        assertNotSame(displayed, canvas.getDrawable());
+        canvas.releaseBuffers();
+    }
+
     @Test public void repeatedSessionCleanupReleasesDisplayedAndRetiredBuffers() {
         var activity = Robolectric.buildActivity(Activity.class).setup().get();
         activity.setTheme(androidx.appcompat.R.style.Theme_AppCompat);

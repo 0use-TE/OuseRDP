@@ -42,10 +42,6 @@ final class SessionControlsPosition {
         });
         ViewCompat.requestApplyInsets(button);
 
-        button.setOnLongClickListener(view -> {
-            dragging = true;
-            return true;
-        });
         button.setOnTouchListener((view, event) -> handleTouch(event));
     }
 
@@ -59,6 +55,12 @@ final class SessionControlsPosition {
                 startY = button.getY();
                 break;
             case MotionEvent.ACTION_MOVE:
+                if (!dragging && Math.hypot(event.getRawX() - downX, event.getRawY() - downY)
+                        > android.view.ViewConfiguration.get(button.getContext()).getScaledTouchSlop()) {
+                    dragging = true;
+                    button.cancelLongPress();
+                    button.setPressed(false);
+                }
                 if (dragging) {
                     moveTo(startX + event.getRawX() - downX, startY + event.getRawY() - downY);
                     return true;
@@ -67,8 +69,11 @@ final class SessionControlsPosition {
             case MotionEvent.ACTION_UP:
             case MotionEvent.ACTION_CANCEL:
                 if (dragging) {
+                    positionX = positionX < 0.5f ? 0f : 1f;
+                    place();
                     preferences.edit().putFloat("x", positionX).putFloat("y", positionY).apply();
                     dragging = false;
+                    return true;
                 }
                 break;
             default:

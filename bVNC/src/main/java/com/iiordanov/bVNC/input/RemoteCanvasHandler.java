@@ -646,6 +646,7 @@ public class RemoteCanvasHandler extends Handler implements HttpsFileDownloader.
                 break;
             case RemoteClientLibConstants.GRAPHICS_FIRST_FRAME_RECEIVED:
                 Log.i(TAG, "GRAPHICS_FIRST_FRAME_RECEIVED");
+                if (c != null) c.finishRecoveryFrame();
                 dismissProgressDialog();
                 break;
             case RemoteClientLibConstants.SPICE_CONNECT_FAILURE:

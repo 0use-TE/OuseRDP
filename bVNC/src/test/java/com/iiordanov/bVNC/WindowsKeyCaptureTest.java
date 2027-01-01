@@ -288,6 +288,71 @@ public class WindowsKeyCaptureTest {
         verify(listener).processVirtualKey(0x45, false);
     }
 
+    @Test public void mappedMediaKeyKeepsItsTargetUntilReleaseEvenIfRulesChange() {
+        KeyEvent down = new KeyEvent(0,1,ACTION_DOWN,KEYCODE_VOLUME_DOWN,0,0,2,114);
+        assertTrue(capture.onKeyEvent(down,true,true,sent::add,KEYCODE_F4,KEYCODE_F12));
+        assertTrue(capture.onKeyEvent(KeyEvent.changeTimeRepeat(down,2,1),true,true,sent::add,0,KEYCODE_F12));
+        assertTrue(capture.onKeyEvent(KeyEvent.changeAction(down,ACTION_UP),true,true,sent::add,0,KEYCODE_F12));
+        assertEquals(3,sent.size());
+        for (KeyEvent event:sent) assertEquals(KEYCODE_F4,event.getKeyCode());
+        assertEquals(ACTION_UP,sent.get(2).getAction());
+    }
+
+    @Test public void customSwitchWorksWithoutF12AndIgnoresLongPress() {
+        KeyEvent down = new KeyEvent(0,1,ACTION_DOWN,KEYCODE_F4,0,META_ALT_ON|KeyEvent.META_CTRL_ON,1,0);
+        assertTrue(capture.onKeyEvent(down,true,true,sent::add,KEYCODE_E,KEYCODE_F4));
+        assertTrue(capture.onKeyEvent(KeyEvent.changeTimeRepeat(down,2,1),true,true,sent::add,0,KEYCODE_F4));
+        assertTrue(capture.isAndroidKeyboardMode());
+        assertTrue(capture.onKeyEvent(KeyEvent.changeAction(down,ACTION_UP),true,true,sent::add,0,KEYCODE_F4));
+        assertTrue(capture.onKeyEvent(down,true,true,sent::add,0,KEYCODE_F4));
+        assertFalse(capture.isAndroidKeyboardMode());
+        assertTrue(sent.isEmpty());
+    }
+
+    @Test public void localAndUnfocusedKeysAreNeverSent() {
+        KeyEvent down = new KeyEvent(ACTION_DOWN,KEYCODE_ESCAPE);
+        assertFalse(capture.onKeyEvent(down,true,true,sent::add,KeyboardRules.LOCAL,KEYCODE_F12));
+        assertFalse(capture.onKeyEvent(down,false,true,sent::add,KEYCODE_F4,KEYCODE_F12));
+        capture.setAndroidKeyboardMode(true);
+        assertFalse(capture.onKeyEvent(down,true,true,sent::add,KEYCODE_F4,KEYCODE_F12));
+        assertTrue(sent.isEmpty());
+    }
+
+    @Test public void mappedWindowsModifierFormsAChordAndFocusLossReleasesIt() {
+        KeyEvent down = new KeyEvent(0,1,ACTION_DOWN,KEYCODE_MUTE,0,0,1,100);
+        assertTrue(capture.onKeyEvent(down,true,true,sent::add,KEYCODE_META_LEFT,KEYCODE_F12));
+        assertTrue(key(ACTION_DOWN,KEYCODE_E,0,true,true));
+        capture.releaseKeys(sent::add);
+        assertEquals(4,sent.size());
+        assertEquals(KEYCODE_E,sent.get(2).getKeyCode());
+        assertEquals(KEYCODE_META_LEFT,sent.get(3).getKeyCode());
+        assertTrue(capture.onKeyEvent(KeyEvent.changeAction(down,ACTION_UP),false,true,sent::add));
+        assertEquals(4,sent.size());
+    }
+
+    @Test public void distinctUnknownScanCodesDoNotOverwriteEachOther() {
+        KeyEvent a = new KeyEvent(0,1,ACTION_DOWN,0,0,0,1,240);
+        KeyEvent b = new KeyEvent(0,2,ACTION_DOWN,0,0,0,1,241);
+        assertTrue(capture.onKeyEvent(a,true,true,sent::add,KEYCODE_F1,KEYCODE_F12));
+        assertTrue(capture.onKeyEvent(b,true,true,sent::add,KEYCODE_F4,KEYCODE_F12));
+        capture.inputDeviceRemoved(1,sent::add);
+        assertEquals(4,sent.size());
+        assertEquals(KEYCODE_F4,sent.get(2).getKeyCode());
+        assertEquals(KEYCODE_F1,sent.get(3).getKeyCode());
+    }
+
+    @Test public void printScreenIsWindowsSnapshot() {
+        RdpKeyboardMapper mapper = new RdpKeyboardMapper(false,false);
+        mapper.init(RuntimeEnvironment.getApplication());
+        var listener = mock(RdpKeyboardMapper.KeyProcessingListener.class);
+        mapper.reset(listener);
+        assertTrue(key(ACTION_DOWN,KeyEvent.KEYCODE_SYSRQ,0,true,true));
+        assertTrue(key(ACTION_UP,KeyEvent.KEYCODE_SYSRQ,0,true,true));
+        for (KeyEvent event:sent) mapper.processAndroidKeyEvent(event,false,true);
+        verify(listener).processVirtualKey(0x12c,true);
+        verify(listener).processVirtualKey(0x12c,false);
+    }
+
     private boolean key(int action, int code, int metaState, boolean canStart) {
         return key(action, code, metaState, canStart, false);
     }

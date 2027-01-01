@@ -183,6 +183,25 @@ public class RdpCommunicator extends RfbConnectable implements RdpKeyboardMapper
             }
     );
 
+    private volatile java.net.InetSocketAddress probeTarget;
+    public java.net.InetSocketAddress probeTarget() { return probeTarget; }
+
+    /** A complete shortcut belongs to one live session, including reverse-order releases. */
+    public void sendShortcut(int... keys) {
+        int[] chord = keys.clone();
+        runMethodOnInputThread(() -> {
+            int pressed = 0;
+            try {
+                for (int key : chord) {
+                    sendKeyEvent(key, true);
+                    pressed++;
+                }
+            } finally {
+                while (pressed > 0) sendKeyEvent(chord[--pressed], false);
+            }
+        });
+    }
+
     private final RdpInputQueue inputQueue = new RdpInputQueue(inputExecutor);
 
     public RdpCommunicator(Connection connection,
@@ -560,6 +579,10 @@ public class RdpCommunicator extends RfbConnectable implements RdpKeyboardMapper
         bookmark.<ManualBookmark>get().setLabel(nickname);
         bookmark.<ManualBookmark>get().setHostname(addBracketsToIpv6Address(address));
         bookmark.<ManualBookmark>get().setPort(rdpPort);
+        String probeHost = gatewayEnabled ? gatewayHostname : address;
+        int probePort = gatewayEnabled ? gatewayPort : rdpPort;
+        probeTarget = probeHost != null && !probeHost.isEmpty() && probePort > 0 && probePort <= 65535
+                ? java.net.InetSocketAddress.createUnresolved(probeHost, probePort) : null;
 
         bookmark.<ManualBookmark>get().setEnableGatewaySettings(gatewayEnabled);
         ManualBookmark.GatewaySettings gatewaySettings = bookmark.<ManualBookmark>get().getGatewaySettings();

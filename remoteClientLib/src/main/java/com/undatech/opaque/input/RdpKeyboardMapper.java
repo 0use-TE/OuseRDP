@@ -305,7 +305,7 @@ public class RdpKeyboardMapper {
         keymapAndroid[114] = VK_RCONTROL | VK_EXT_KEY;
         keymapAndroid[115] = VK_CAPITAL;
         keymapAndroid[116] = VK_SCROLL;
-        keymapAndroid[120] = VK_PRINT;
+        keymapAndroid[120] = VK_SNAPSHOT | VK_EXT_KEY;
         keymapAndroid[121] = VK_PAUSE;
         keymapAndroid[122] = VK_HOME | VK_EXT_KEY;
         keymapAndroid[123] = VK_END | VK_EXT_KEY;

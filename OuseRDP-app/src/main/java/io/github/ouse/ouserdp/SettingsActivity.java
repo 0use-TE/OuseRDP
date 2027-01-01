@@ -117,6 +117,15 @@ public final class SettingsActivity extends AppCompatActivity {
                 activity.updates.check(true);
                 return true;
             });
+            findPreference("ouseKeyLab").setOnPreferenceClickListener(pref -> {
+                startActivity(new Intent(requireContext(), KeyboardActivity.class));
+                return true;
+            });
+            findPreference("ouseTheme").setOnPreferenceChangeListener((pref, mode) -> {
+                healthHandler.post(() -> androidx.appcompat.app.AppCompatDelegate.setDefaultNightMode(
+                        Integer.parseInt(mode.toString())));
+                return true;
+            });
             shortcutSetup = findPreference("ouseShortcutSetup");
             shortcutSetup.setOnPreferenceClickListener(preference -> {
                 KeyboardServiceHealth.showRecovery(requireActivity());

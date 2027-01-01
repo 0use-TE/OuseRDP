@@ -22,13 +22,21 @@ final class WindowsKeyCapture {
     private final Set<Pair<Integer, Integer>> physicalModifiers = new HashSet<>();
 
     boolean onKeyEvent(KeyEvent event, boolean canStart, boolean captureExtendedShortcuts, KeySender sender) {
+        return onKeyEvent(event, canStart, captureExtendedShortcuts, sender, 0, KeyEvent.KEYCODE_F12);
+    }
+
+    boolean onKeyEvent(KeyEvent event, boolean canStart, boolean captureExtendedShortcuts,
+                       KeySender sender, int mapping, int switchKey) {
         int device = event.getDeviceId();
         int code = captureExtendedShortcuts || localShortcutDevices.contains(device)
                 ? resolveDesktopKey(event) : event.getKeyCode();
-        Pair<Integer, Integer> key = Pair.create(device, code);
+        // Keep the original identity across remaps, key repeats and focus changes.
+        int raw = event.getKeyCode();
+        Pair<Integer, Integer> key = Pair.create(device,
+                raw == KeyEvent.KEYCODE_UNKNOWN && event.getScanCode() > 0 ? -event.getScanCode() : raw);
         if (code == KeyEvent.KEYCODE_CTRL_LEFT || code == KeyEvent.KEYCODE_CTRL_RIGHT
                 || code == KeyEvent.KEYCODE_ALT_LEFT || code == KeyEvent.KEYCODE_ALT_RIGHT) {
-            if (event.getAction() == KeyEvent.ACTION_DOWN) physicalModifiers.add(key);
+            if (canStart && event.getAction() == KeyEvent.ACTION_DOWN) physicalModifiers.add(key);
             else if (event.getAction() == KeyEvent.ACTION_UP) physicalModifiers.remove(key);
         }
         // Finish consuming the mode-switch chord even after Android takes focus away.
@@ -36,16 +44,16 @@ final class WindowsKeyCapture {
         if (localShortcutDevices.contains(device)) {
             if (event.getAction() == KeyEvent.ACTION_UP) {
                 awaitingRelease.remove(key);
-                if (awaitingRelease.stream().noneMatch(held -> held.first == device)) {
-                    localShortcutDevices.remove(device);
-                }
+                boolean waiting = false;
+                for (Pair<Integer, Integer> held : awaitingRelease) if (held.first == device) waiting = true;
+                if (!waiting) localShortcutDevices.remove(device);
             } else if (event.getAction() == KeyEvent.ACTION_DOWN) {
                 awaitingRelease.add(key);
             }
             return true;
         }
         if (canStart && captureExtendedShortcuts && event.getAction() == KeyEvent.ACTION_DOWN
-                && event.getRepeatCount() == 0 && code == KeyEvent.KEYCODE_F12
+                && event.getRepeatCount() == 0 && code == switchKey
                 && event.isCtrlPressed() && event.isAltPressed()
                 && !event.isMetaPressed() && !event.isShiftPressed()) {
             localShortcutDevices.add(device);
@@ -84,20 +92,19 @@ final class WindowsKeyCapture {
         }
 
         awaitingRelease.remove(key);
+        if (!canStart || mapping == KeyboardRules.LOCAL) return false;
+        if (mapping > 0) code = mapping;
         boolean windowsKey = code == KeyEvent.KEYCODE_META_LEFT || code == KeyEvent.KEYCODE_META_RIGHT;
-        boolean windowsChord = event.isMetaPressed()
-                && (pressed.containsKey(Pair.create(device, KeyEvent.KEYCODE_META_LEFT))
-                    || pressed.containsKey(Pair.create(device, KeyEvent.KEYCODE_META_RIGHT)));
+        boolean windowsChord = held(device, KeyEvent.KEYCODE_META_LEFT, KeyEvent.KEYCODE_META_RIGHT);
         boolean altKey = code == KeyEvent.KEYCODE_ALT_LEFT || code == KeyEvent.KEYCODE_ALT_RIGHT;
         boolean ctrlKey = code == KeyEvent.KEYCODE_CTRL_LEFT || code == KeyEvent.KEYCODE_CTRL_RIGHT;
-        boolean altHeld = pressed.containsKey(Pair.create(device, KeyEvent.KEYCODE_ALT_LEFT))
-                || pressed.containsKey(Pair.create(device, KeyEvent.KEYCODE_ALT_RIGHT));
+        boolean altHeld = held(device, KeyEvent.KEYCODE_ALT_LEFT, KeyEvent.KEYCODE_ALT_RIGHT);
         boolean altShortcutKey = code == KeyEvent.KEYCODE_TAB || code == KeyEvent.KEYCODE_MUTE
                 || code == KeyEvent.KEYCODE_SHIFT_LEFT || code == KeyEvent.KEYCODE_SHIFT_RIGHT;
         boolean extendedShortcut = captureExtendedShortcuts
-                && (code == KeyEvent.KEYCODE_ESCAPE || isFunctionKey(code)
+                && (mapping > 0 || KeyboardRules.special(code) || code == KeyEvent.KEYCODE_ESCAPE || isFunctionKey(code)
                     || altKey || ctrlKey || (altHeld && altShortcutKey));
-        if (!canStart || !(windowsKey || windowsChord || extendedShortcut)) {
+        if (!(windowsKey || windowsChord || extendedShortcut)) {
             return false;
         }
 
@@ -108,6 +115,13 @@ final class WindowsKeyCapture {
         pressed.put(key, new KeyEvent(forwarded));
         sender.send(forwarded);
         return true;
+    }
+
+    private boolean held(int device, int left, int right) {
+        for (KeyEvent event : pressed.values()) {
+            if (event.getDeviceId() == device && (event.getKeyCode() == left || event.getKeyCode() == right)) return true;
+        }
+        return false;
     }
 
     private static boolean isFunctionKey(int code) {
@@ -125,7 +139,7 @@ final class WindowsKeyCapture {
         return code;
     }
 
-    private static int resolveDesktopKey(KeyEvent event) {
+    static int resolveDesktopKey(KeyEvent event) {
         int code = resolveEscape(event);
         switch (code) {
             case KeyEvent.KEYCODE_UNKNOWN:
@@ -187,12 +201,13 @@ final class WindowsKeyCapture {
     }
 
     boolean isAndroidKeyboardMode() { return androidKeyboardMode; }
+    void setAndroidKeyboardMode(boolean enabled) { androidKeyboardMode = enabled; }
     void useRemoteKeyboard() { androidKeyboardMode = false; }
 
     void inputDeviceRemoved(int deviceId, KeySender sender) {
         releaseKeys(sender);
         localShortcutDevices.remove(deviceId);
-        awaitingRelease.removeIf(key -> key.first == deviceId);
-        physicalModifiers.removeIf(key -> key.first == deviceId);
+        for (var it = awaitingRelease.iterator(); it.hasNext();) if (it.next().first == deviceId) it.remove();
+        for (var it = physicalModifiers.iterator(); it.hasNext();) if (it.next().first == deviceId) it.remove();
     }
 }

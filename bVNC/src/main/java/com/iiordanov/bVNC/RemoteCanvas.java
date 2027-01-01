@@ -62,6 +62,36 @@ import com.undatech.remoteClientUi.R;
 
 public class RemoteCanvas extends AppCompatImageView implements Viewable {
     private final static String TAG = "RemoteCanvas";
+    // Keep the last drawable attached while the replacement framebuffer is still blank.
+    private boolean waitingForRecoveryFrame;
+    private final Runnable recoveryTimeout = this::finishRecoveryFrame;
+
+    public synchronized void holdRecoveryFrame() {
+        removeCallbacks(recoveryTimeout);
+        waitingForRecoveryFrame = getDrawable() != null;
+    }
+
+    public synchronized void recoveryConnected() {
+        if (waitingForRecoveryFrame) {
+            removeCallbacks(recoveryTimeout);
+            postDelayed(recoveryTimeout, 3000);
+        }
+    }
+
+    public synchronized void finishRecoveryFrame() {
+        if (!waitingForRecoveryFrame) return;
+        waitingForRecoveryFrame = false;
+        removeCallbacks(recoveryTimeout);
+        if (myDrawable != null && !retiredDrawables.isEmpty()) drawableSetter.run();
+    }
+
+    private long drawCount;
+    public long getDrawCount() { return drawCount; }
+
+    @Override protected void onDraw(android.graphics.Canvas canvas) {
+        super.onDraw(canvas);
+        drawCount++;
+    }
 
     public AbstractScaling canvasZoomer;
 
@@ -172,6 +202,7 @@ public class RemoteCanvas extends AppCompatImageView implements Viewable {
     private final Runnable drawableSetter = new Runnable() {
         public void run() {
             synchronized (RemoteCanvas.this) {
+                if (waitingForRecoveryFrame && getDrawable() != null) return;
                 Log.d(TAG, "drawableSetter.run");
                 if (myDrawable != null) {
                     Log.d(TAG, "drawableSetter myDrawable not null");
@@ -368,7 +399,10 @@ public class RemoteCanvas extends AppCompatImageView implements Viewable {
                 }
             }
             if (previous != null && previous != myDrawable && Utils.isOuseRdp(getContext())) {
-                retiredDrawables.add(previous);
+                // When multiple resizes arrive before recovery, only the displayed buffer
+                // must survive. Intermediate buffers were never attached to the view.
+                if (waitingForRecoveryFrame && !retiredDrawables.isEmpty()) previous.dispose();
+                else retiredDrawables.add(previous);
             }
         }
     }
@@ -1000,6 +1034,8 @@ public class RemoteCanvas extends AppCompatImageView implements Viewable {
     public void releaseBuffers() {
         setRenderingEnabled(false);
         synchronized (this) {
+            waitingForRecoveryFrame = false;
+            removeCallbacks(recoveryTimeout);
             setImageDrawable(null);
             if (myDrawable != null) myDrawable.dispose();
             myDrawable = null;
@@ -1017,6 +1053,7 @@ public class RemoteCanvas extends AppCompatImageView implements Viewable {
     @Override
     protected void onDetachedFromWindow() {
         frameUpdates.clear();
+        finishRecoveryFrame();
         super.onDetachedFromWindow();
         synchronized (this) {
             for (AbstractDrawableData previous : retiredDrawables) previous.dispose();

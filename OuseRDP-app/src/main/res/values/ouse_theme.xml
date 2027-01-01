@@ -1,13 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <item type="id" name="ouse_settings_content" />
-    <color name="ouse_background">#111722</color>
-    <color name="ouse_surface">#1B2433</color>
-    <color name="ouse_primary">#A8C7FA</color>
-    <color name="ouse_primary_ink">#0E2549</color>
-    <color name="ouse_text">#EFF4FF</color>
-    <color name="ouse_secondary_text">#AEBBD0</color>
-    <style name="BaseOuseTheme" parent="Theme.MaterialComponents.NoActionBar">
+    <string-array name="ouse_themes"><item>跟随系统</item><item>浅色</item><item>深色</item></string-array>
+    <string-array name="ouse_theme_values"><item>-1</item><item>1</item><item>2</item></string-array>
+    <string-array name="ouse_gestures"><item>Windows 屏幕键盘</item><item>切换窗口</item><item>任务视图</item><item>会话面板</item><item>关闭</item></string-array>
+    <string-array name="ouse_actions"><item>keyboard</item><item>switch</item><item>tasks</item><item>panel</item><item>none</item></string-array>
+    <color name="ouse_background">#F2F5FA</color>
+    <color name="ouse_surface">#FFFFFF</color>
+    <color name="ouse_primary">#22549A</color>
+    <color name="ouse_primary_ink">#FFFFFF</color>
+    <color name="ouse_text">#152237</color>
+    <color name="ouse_secondary_text">#455774</color>
+    <style name="BaseOuseTheme" parent="Theme.MaterialComponents.DayNight.NoActionBar">
+        <item name="android:colorBackground">@color/ouse_background</item>
         <item name="colorPrimary">@color/ouse_primary</item>
         <item name="colorOnPrimary">@color/ouse_primary_ink</item>
         <item name="colorSecondary">@color/ouse_primary</item>

@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <bool name="ouse_light_bars">true</bool>
     <style name="OuseTheme" parent="BaseOuseTheme">
-        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightStatusBar">@bool/ouse_light_bars</item>
     </style>
 </resources>

@@ -1489,6 +1489,12 @@ public class RemoteCanvasActivity extends AppCompatActivity implements
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
+        if (usesCompactSessionUi() && WindowsKeyCaptureService.fallback(this, event)) return true;
+        if (usesCompactSessionUi() && KeyboardRules.eligible(event)
+                && KeyboardRules.target(KeyboardRules.prefs(this), event) == KeyboardRules.LOCAL) {
+            // The system has had its chance. Do not forward unhandled local keys to RDP.
+            return true;
+        }
         if (usesCompactSessionUi() && WindowsKeyCaptureService.isAndroidKeyboardMode(this)
                 && event.isFromSource(android.view.InputDevice.SOURCE_KEYBOARD)) {
             // System shortcuts have already had their chance to run. Do not let

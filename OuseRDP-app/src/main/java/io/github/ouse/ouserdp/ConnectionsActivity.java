@@ -47,7 +47,22 @@ import java.util.List;
 public final class ConnectionsActivity extends AppCompatActivity {
     private static final String LAST_CONNECTION = "lastConnection";
     private static final int DEFAULT_RDP_PORT = 3389;
+    private static final java.util.concurrent.ExecutorService PROFILE_IO =
+            java.util.concurrent.Executors.newSingleThreadExecutor();
     private LinearLayout list;
+    private final ActivityResultLauncher<String> exportFile = registerForActivityResult(
+            new ActivityResultContracts.CreateDocument("application/json"), uri -> {
+                if (uri != null) transfer(uri, true);
+            });
+    private final ActivityResultLauncher<String[]> importFile = registerForActivityResult(
+            new ActivityResultContracts.OpenDocument(), uri -> {
+                if (uri != null) transfer(uri, false);
+            });
+    private android.content.SharedPreferences profiles() {
+        return getSharedPreferences("ouseProfiles", MODE_PRIVATE);
+    }
+    private String filter = "";
+    private MaterialButton groups;
     private KeyboardServiceMonitor keyboardHealth;
     private ConnectionBean pendingMicrophoneConnection;
     private String pendingPassword;
@@ -104,7 +119,25 @@ public final class ConnectionsActivity extends AppCompatActivity {
         MaterialButton add = button(R.string.ouse_add_computer, () -> edit(null), false);
         LinearLayout.LayoutParams action = new LinearLayout.LayoutParams(-2, -2);
         action.topMargin = dp(18);
-        column.addView(add, action);
+        LinearLayout actions = new LinearLayout(this);
+        column.addView(actions, action);
+        actions.addView(add, new LinearLayout.LayoutParams(0,-2,1));
+        add.setPadding(dp(6),0,dp(6),0);
+        groups = button(R.string.ouse_settings, this::chooseGroup, true);
+        groups.setText("全部分组 ▾");
+        groups.setPadding(dp(4),0,dp(4),0);
+        groups.setMaxLines(2);
+        groups.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        actions.addView(groups, new LinearLayout.LayoutParams(0,-2,1));
+        MaterialButton backup = button(R.string.ouse_settings, () ->
+                new MaterialAlertDialogBuilder(this).setTitle("连接配置")
+                    .setMessage("包含地址、账号、分组和重定向选项。文件为明文，不含密码、证书信任或共享文件。请仅导入可信来源。")
+                    .setPositiveButton("导出全部", (d,i) -> exportFile.launch("OuseRDP.json"))
+                    .setNeutralButton("导入", (d,i) -> importFile.launch(new String[]{"application/json","text/plain","application/octet-stream"}))
+                    .setNegativeButton("取消", null).show(), true);
+        backup.setText("迁移");
+        backup.setPadding(dp(5),0,dp(5),0);
+        actions.addView(backup, new LinearLayout.LayoutParams(dp(64),-2));
 
         TextView heading = text(getString(R.string.ouse_saved_connections), 18, R.color.ouse_text);
         heading.setTypeface(null, Typeface.BOLD);
@@ -142,9 +175,21 @@ public final class ConnectionsActivity extends AppCompatActivity {
         list.removeAllViews();
         List<Connection> connections = new ArrayList<>(
                 new ConnectionLoader(this, false).getConnectionsById().values());
+        var data = profiles();
         String recent = getPreferences(Context.MODE_PRIVATE).getString(LAST_CONNECTION, "");
+        if (!filter.isEmpty()) {
+            for (var it = connections.iterator(); it.hasNext();) {
+                if (!filter.equals(data.getString("group:" + ((ConnectionBean)it.next()).getFilename(), ""))) it.remove();
+            }
+            if (connections.isEmpty()) { filter = ""; refreshConnections(); return; }
+        }
+        groups.setText((filter.isEmpty() ? "全部分组" : filter) + " ▾");
         Collections.sort(connections, (first, second) -> {
-            int order = Boolean.compare(!recent.equals(first.getId()), !recent.equals(second.getId()));
+            String a = ((ConnectionBean)first).getFilename(), b = ((ConnectionBean)second).getFilename();
+            int order = Boolean.compare(data.getBoolean("pin:"+b,false), data.getBoolean("pin:"+a,false));
+            if (order == 0) order = Boolean.compare(data.getBoolean("star:"+b,false), data.getBoolean("star:"+a,false));
+            if (order == 0) order = Long.compare(data.getLong("time:"+b,0), data.getLong("time:"+a,0));
+            if (order == 0) order = Boolean.compare(!recent.equals(first.getId()), !recent.equals(second.getId()));
             return order == 0 ? first.getAddress().compareToIgnoreCase(second.getAddress()) : order;
         });
         if (connections.isEmpty()) {
@@ -174,14 +219,147 @@ public final class ConnectionsActivity extends AppCompatActivity {
         labels.setMinimumHeight(dp(52));
         labels.setGravity(Gravity.CENTER_VERTICAL);
         labels.setFocusable(true);
+        labels.setOnLongClickListener(view -> { actions(connection); return true; });
         labels.setOnClickListener(view -> requestPassword(connection));
         labels.setContentDescription(getString(R.string.ouse_connect_to, endpoint(connection)));
         row.addView(labels, new LinearLayout.LayoutParams(0, -2, 1));
-        TextView address = text(endpoint(connection), 18, R.color.ouse_text);
+        String id = connection.getFilename();
+        var data = profiles();
+        String prefix = (data.getBoolean("pin:"+id,false) ? "置顶 · " : "") +
+                (data.getBoolean("star:"+id,false) ? "★ " : "");
+        TextView address = text(prefix + endpoint(connection), 18, R.color.ouse_text);
         address.setTypeface(null, Typeface.BOLD);
         labels.addView(address);
         labels.addView(text(username(connection), 14, R.color.ouse_secondary_text));
-        row.addView(button(R.string.ouse_edit_computer, () -> edit(connection), true));
+        long time = data.getLong("time:"+id,0);
+        String group = data.getString("group:"+id,"");
+        if (time > 0 || !group.isEmpty()) labels.addView(text(group + (time == 0 ? "" :
+                (group.isEmpty() ? "" : " · ") + "最近连接 " + android.text.format.DateUtils.getRelativeTimeSpanString(time)),
+                13, R.color.ouse_secondary_text));
+        MaterialButton more = button(R.string.ouse_edit_computer, () -> actions(connection), true);
+        more.setText("更多");
+        row.addView(more);
+    }
+
+    private void chooseGroup() {
+        java.util.Set<String> unique = new java.util.TreeSet<>();
+        for (Connection c : new ConnectionLoader(this,false).getConnectionsById().values())
+            unique.add(profiles().getString("group:"+((ConnectionBean)c).getFilename(),""));
+        unique.remove("");
+        ArrayList<String> items = new ArrayList<>(unique);
+        items.add(0,"全部分组");
+        new MaterialAlertDialogBuilder(this).setTitle("分组 · 长按电脑可修改")
+                .setItems(items.toArray(new String[0]), (d,i) -> {
+                    filter = i == 0 ? "" : items.get(i);
+                    refreshConnections();
+                }).show();
+    }
+
+    private void actions(ConnectionBean c) {
+        String id = c.getFilename();
+        var data = profiles();
+        boolean pin = data.getBoolean("pin:"+id,false), star = data.getBoolean("star:"+id,false);
+        String[] items = {"立即连接", pin ? "取消置顶" : "置顶", star ? "取消收藏" : "收藏", "设置分组", "编辑电脑", "移除"};
+        new MaterialAlertDialogBuilder(this).setTitle(endpoint(c)).setItems(items, (dialog,index) -> {
+            switch (index) {
+                case 0 -> requestPassword(c);
+                case 1, 2 -> {
+                    data.edit().putBoolean((index == 1 ? "pin:" : "star:")+id, index == 1 ? !pin : !star).apply();
+                    refreshConnections();
+                }
+                case 3 -> {
+                    LinearLayout form = dialogForm();
+                    EditText input = new EditText(this);
+                    input.setSingleLine();
+                    input.setHint("分组名称，留空取消分组");
+                    input.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(32)});
+                    input.setText(data.getString("group:"+id,""));
+                    form.addView(input);
+                    new MaterialAlertDialogBuilder(this).setTitle("设置分组").setView(form)
+                        .setNegativeButton("取消", null).setPositiveButton("保存", (d,i) -> {
+                            data.edit().putString("group:"+id,input.getText().toString().trim()).apply();
+                            refreshConnections();
+                        }).show();
+                }
+                case 4 -> edit(c);
+                case 5 -> confirmRemoval(c);
+            }
+        }).show();
+    }
+
+    private void transfer(android.net.Uri uri, boolean export) {
+        PROFILE_IO.execute(() -> {
+            try {
+                if (export) {
+                    var connections = new ArrayList<>(new ConnectionLoader(this,false).getConnectionsById().values());
+                    org.json.JSONArray entries = new org.json.JSONArray();
+                    for (Connection item : connections) {
+                        ConnectionBean c = (ConnectionBean)item;
+                        String id = c.getFilename();
+                        OuseConnectionOptions opts = OuseConnectionOptions.load(this, id);
+                        entries.put(new org.json.JSONObject().put("address",endpoint(c)).put("user",username(c))
+                                .put("group",profiles().getString("group:"+id,""))
+                                .put("pin",profiles().getBoolean("pin:"+id,false)).put("star",profiles().getBoolean("star:"+id,false))
+                                .put("clipboard",opts.clipboard).put("sound",opts.sound).put("microphone",opts.microphone));
+                    }
+                    byte[] bytes = ProfileArchive.encode(entries);
+                    try (var output = getContentResolver().openOutputStream(uri,"wt")) { output.write(bytes); }
+                    message("已导出 " + entries.length() + " 台电脑");
+                } else {
+                    org.json.JSONArray entries;
+                    try (var input = getContentResolver().openInputStream(uri)) { entries = ProfileArchive.read(input); }
+                    runOnUiThread(() -> {
+                        if (isFinishing() || isDestroyed()) return;
+                        new MaterialAlertDialogBuilder(this).setTitle("导入 " + entries.length() + " 台电脑？")
+                            .setMessage("仅新增连接，相同地址和账号将跳过。不会自动连接。")
+                            .setNegativeButton("取消",null).setPositiveButton("导入",(d,i) -> PROFILE_IO.execute(() -> importProfiles(entries))).show();
+                    });
+                }
+            } catch (Exception error) { message("配置读写失败，请检查文件格式、权限及大小（最多 500 台、1 MB）"); }
+        });
+    }
+
+    private void message(String text) {
+        runOnUiThread(() -> Toast.makeText(getApplicationContext(),text,Toast.LENGTH_LONG).show());
+    }
+
+    private void importProfiles(org.json.JSONArray entries) {
+        java.util.Set<String> existing = new java.util.HashSet<>();
+        int added = 0;
+        try {
+            for (Connection c : new ConnectionLoader(this,false).getConnectionsById().values())
+                existing.add(ProfileArchive.identity(endpoint(c),username((ConnectionBean)c)));
+            for (int i=0; i<entries.length(); i++) {
+                var entry = entries.getJSONObject(i);
+                URI target = parseAddress(entry.getString("address"));
+                String user = entry.getString("user");
+                ConnectionBean c = new ConnectionBean(this);
+                c.setAddress(target.getHost().replace("[","").replace("]",""));
+                c.setPort(target.getPort() < 0 ? DEFAULT_RDP_PORT : target.getPort());
+                if (!existing.add(ProfileArchive.identity(endpoint(c),user))) continue;
+                int split = user.indexOf('\\');
+                c.setRdpDomain(split < 0 ? "" : user.substring(0,split));
+                c.setUserName(user.substring(split+1));
+                c.setNickname(endpoint(c));
+                applyDesktopDefaults(c);
+                c.setPassword("");
+                c.save(this);
+                if (c.get_Id() <= 0) throw new java.io.IOException("Profile save failed");
+                String id = c.getFilename();
+                OuseConnectionOptions.save(this,id,entry.optBoolean("clipboard",true),
+                        entry.optBoolean("sound",false),entry.optBoolean("microphone",false));
+                profiles().edit().putString("group:"+id,entry.optString("group",""))
+                    .putBoolean("star:"+id,entry.optBoolean("star")).putBoolean("pin:"+id,entry.optBoolean("pin")).apply();
+                added++;
+            }
+            message("已新增 " + added + " 台，跳过 " + (entries.length()-added) + " 台");
+        } catch (Exception failure) { message("导入中断，已新增 " + added + " 台"); }
+        runOnUiThread(() -> {
+            if (!isFinishing() && !isDestroyed()) {
+                filter = "";
+                refreshConnections();
+            }
+        });
     }
 
     private void edit(ConnectionBean existing) {
@@ -320,6 +498,7 @@ public final class ConnectionsActivity extends AppCompatActivity {
         connection.setPassword(password);
         getPreferences(Context.MODE_PRIVATE).edit().putString(LAST_CONNECTION, connection.getId()).apply();
         Intent intent = new Intent(this, SessionActivity.class);
+        intent.putExtra("ouseProfile", connection.getFilename());
         intent.putExtra(Utils.getConnectionString(this), connection.Gen_getValues());
         connection.setPassword("");
         startActivity(intent);
@@ -336,7 +515,7 @@ public final class ConnectionsActivity extends AppCompatActivity {
         connection.setVisualStyles(true);
     }
 
-    private static URI parseAddress(String value) {
+    static URI parseAddress(String value) {
         try {
             URI target = new URI("rdp://" + value);
             long port = target.getPort();
@@ -368,6 +547,8 @@ public final class ConnectionsActivity extends AppCompatActivity {
                 .setPositiveButton(R.string.ouse_remove, (dialog, which) -> {
                     OuseSavedCredentials.remove(this, connection.getFilename());
                     OuseConnectionOptions.remove(this, connection.getFilename());
+                    String id = connection.getFilename();
+                    profiles().edit().remove("pin:"+id).remove("star:"+id).remove("group:"+id).remove("time:"+id).apply();
                     connection.deleteSavedConnection(this);
                     refreshConnections();
                 })

@@ -35,6 +35,10 @@ public class App extends MultiDexApplication {
     public void onCreate() {
         super.onCreate();
         AppCompatDelegate.setCompatVectorFromResourcesEnabled(true);
+        if (Utils.isOuseRdp(this)) {
+            String mode = getSharedPreferences(Constants.generalSettingsTag, MODE_PRIVATE).getString("ouseTheme", "-1");
+            AppCompatDelegate.setDefaultNightMode(Integer.parseInt(mode));
+        }
         Constants.DEFAULT_PROTOCOL_PORT = Utils.getDefaultPort(this);
         database = new Database(this);
         context = new WeakReference<Context>(this);
