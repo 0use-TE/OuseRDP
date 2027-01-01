@@ -8,8 +8,8 @@ android {
         applicationId 'io.github.ouse.ouserdp'
         minSdkVersion project.getProperties().get('SDK_VERSION')
         targetSdkVersion targetApi
-        versionCode 18
-        versionName '0.1.17'
+        versionCode 19
+        versionName '0.1.18'
         testInstrumentationRunner 'io.github.ouse.ouserdp.TouchSmokeInstrumentation'
     }
 

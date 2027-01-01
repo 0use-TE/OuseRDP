@@ -99,6 +99,7 @@ public final class ConnectionsActivity extends AppCompatActivity {
                 () -> startActivity(new Intent(this, SettingsActivity.class)), true));
 
         keyboardHealth = new KeyboardServiceMonitor(this);
+        new ReleaseUpdates(this, true);
 
         MaterialButton add = button(R.string.ouse_add_computer, () -> edit(null), false);
         LinearLayout.LayoutParams action = new LinearLayout.LayoutParams(-2, -2);

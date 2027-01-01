@@ -23,6 +23,7 @@ import java.io.IOException;
 import java.io.InputStream;
 
 public final class SettingsActivity extends AppCompatActivity {
+    private ReleaseUpdates updates;
     private final androidx.activity.result.ActivityResultLauncher<String> saveDiagnostics = registerForActivityResult(
             new androidx.activity.result.contract.ActivityResultContracts.CreateDocument("text/plain"), uri -> {
                 if (uri == null) return;
@@ -37,6 +38,7 @@ public final class SettingsActivity extends AppCompatActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        updates = new ReleaseUpdates(this, false);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         ViewCompat.setOnApplyWindowInsetsListener(root, (view, insets) -> {
@@ -108,6 +110,13 @@ public final class SettingsActivity extends AppCompatActivity {
         public void onCreatePreferences(Bundle state, String rootKey) {
             getPreferenceManager().setSharedPreferencesName(Constants.generalSettingsTag);
             setPreferencesFromResource(R.xml.ouse_defaults, rootKey);
+            SettingsActivity activity = (SettingsActivity) requireActivity();
+            Preference check = findPreference("ouseCheckUpdate");
+            check.setSummary("当前版本 " + ReleaseUpdates.installedVersion(activity));
+            check.setOnPreferenceClickListener(preference -> {
+                activity.updates.check(true);
+                return true;
+            });
             shortcutSetup = findPreference("ouseShortcutSetup");
             shortcutSetup.setOnPreferenceClickListener(preference -> {
                 KeyboardServiceHealth.showRecovery(requireActivity());

@@ -4,7 +4,7 @@
 
 OuseRDP 是基于 [iiordanov/remote-desktop-clients](https://github.com/iiordanov/remote-desktop-clients) 的 Android RDP 客户端 Fork，聚焦平板上的触摸、外接键盘和持续连接体验，由 [0use-TE](https://github.com/0use-TE) 维护。
 
-[项目网站](https://0use.net/remote-desktop-clients/) · [使用与构建](#开始使用) · [上游文档](docs/UPSTREAM.md)
+[下载最新版](https://github.com/0use-TE/OuseRDP/releases/latest) · [项目网站](https://0use.net/remote-desktop-clients/) · [使用与构建](#开始使用) · [上游文档](docs/UPSTREAM.md)
 
 ![OuseRDP 电脑列表，使用演示连接信息](site/assets/connections.png)
 
@@ -19,6 +19,12 @@ OuseRDP 是基于 [iiordanov/remote-desktop-clients](https://github.com/iiordano
 - **显示与滚动**：调整远程分辨率、Windows 显示缩放和滚动灵敏度；服务端支持时可跟随窗口调整分辨率。本地使用 32 位颜色缓冲，画面更新随屏幕刷新合并。
 
 ![OuseRDP 设置](site/assets/settings.png)
+
+## 安装与更新
+
+在 [GitHub Releases](https://github.com/0use-TE/OuseRDP/releases/latest) 下载正式签名 APK。多数新款安卓手机和平板可选 `arm64-v8a`，不确定时选 `universal`。如果已安装不同签名的调试版，请先记录连接和设置并另存本地文件。卸载旧版会删除应用数据。
+
+从 0.1.18 起，打开电脑列表时默认每天向 GitHub 检查一次正式版。设置中的「应用更新」可关闭自动检查或立即检查。发现新版后，确认才会下载。应用会核对文件大小、SHA-256、包名、版本及签名。请保存远程会话中的工作，再根据安卓提示授权并确认安装。
 
 ## 开始使用
 
@@ -37,7 +43,7 @@ Windows 需要支持作为 RDP 服务端的版本，例如专业版或企业版�
 
 ## 构建
 
-当前本地测试版本为 **0.1.17**，新增 [共享文件夹](OuseRDP-app/SHARED_FOLDER.md)，并保留 [图片复制](OuseRDP-app/CLIPBOARD.md)。收尾范围与验收记录见 [STABILITY.md](OuseRDP-app/STABILITY.md)。使用 JDK 21、Android SDK，以及上游构建流程准备的 FreeRDP 和其他原生依赖；完整依赖准备步骤保留在 [上游构建文档](docs/UPSTREAM.md)。本仓库不包含完整原生依赖产物。
+当前版本为 **0.1.18**。参阅 [共享文件夹](OuseRDP-app/SHARED_FOLDER.md)、[图片复制](OuseRDP-app/CLIPBOARD.md) 和 [稳定性验收记录](OuseRDP-app/STABILITY.md)。使用 JDK 21、Android SDK，以及上游构建流程准备的 FreeRDP 和其他原生依赖，完整依赖准备步骤保留在 [上游构建文档](docs/UPSTREAM.md)。本仓库不包含完整原生依赖产物。
 
 Windows 上先设置 `JAVA_HOME` 与 `ANDROID_HOME`，再构建触摸桥接库和 APK：
 
@@ -47,6 +53,8 @@ Windows 上先设置 `JAVA_HOME` 与 `ANDROID_HOME`，再构建触摸桥接库�
 ```
 
 APK 输出位于 `OuseRDP-app/build/outputs/apk/debug/`。原生桥接库需要与 FreeRDP 预编译库的版本、ABI 保持一致。
+
+发布更新时同步递增 `versionCode` 和三段数字的 `versionName`，运行 `:OuseRDP-app:assembleRelease`，使用同一正式密钥签名。以 `vX.Y.Z` 为标签发布正式版，并将各架构附件命名为 `OuseRDP-X.Y.Z-<ABI>.apk`，其中通用包的 ABI 为 `universal`。上传完成并确认 GitHub 提供 SHA-256 摘要后再设为 Latest。
 
 ## 网站
 
