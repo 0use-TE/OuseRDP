@@ -62,7 +62,7 @@ public class RemoteRdpKeyboard extends RemoteKeyboard {
 
     private boolean processLocalKeyEvent(int keyCode, KeyEvent evt, int additionalMetaState,
                                          boolean capturedWindowsKey) {
-        debugLog(App.debugLog, TAG, "processLocalKeyEvent: " + evt.toString() + " " + keyCode);
+        if (App.debugLog) debugLog(true, TAG, "processLocalKeyEvent, action: " + evt.getAction());
         // Drop repeated modifiers
         if (shouldDropModifierKeys(evt, capturedWindowsKey))
             return true;
@@ -97,7 +97,6 @@ public class RemoteRdpKeyboard extends RemoteKeyboard {
 
             if (!scancodesOnly && keyCode == 0 && evt.getCharacters() != null /*KEYCODE_UNKNOWN*/) {
                 String s = evt.getCharacters();
-                debugLog(App.debugLog, TAG, "processLocalKeyEvent: getCharacters: " + s);
 
                 if (s != null) {
                     int numchars = s.length();
@@ -137,14 +136,10 @@ public class RemoteRdpKeyboard extends RemoteKeyboard {
                     break;
                 case RemoteVncPointer.MOUSE_BUTTON_SCROLL_UP:
                     pointer.scrollUp(x, y, meta.getMetaFlags() | onScreenMetaState);
-                    break;
+                    return;
                 case RemoteVncPointer.MOUSE_BUTTON_SCROLL_DOWN:
                     pointer.scrollDown(x, y, meta.getMetaFlags() | onScreenMetaState);
-                    break;
-            }
-            try {
-                Thread.sleep(50);
-            } catch (InterruptedException e) {
+                    return;
             }
             pointer.releaseButton(x, y, meta.getMetaFlags() | onScreenMetaState);
 

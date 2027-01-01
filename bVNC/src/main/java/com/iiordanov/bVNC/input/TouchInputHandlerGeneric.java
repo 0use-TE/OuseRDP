@@ -45,6 +45,8 @@ abstract class TouchInputHandlerGeneric extends GestureDetector.SimpleOnGestureL
     protected final boolean debugLogging;
     int maxSwipeSpeed;
     private final boolean useControlledScrolling;
+    private final boolean immediateTap;
+    private int tapX, tapY;
     private final float scrollRate;
     private final ScrollSteps wheelSteps = new ScrollSteps();
     private final ScrollSteps touchSteps = new ScrollSteps();
@@ -120,6 +122,8 @@ abstract class TouchInputHandlerGeneric extends GestureDetector.SimpleOnGestureL
         this.debugLogging = debugLogging;
         this.scrollRate = scrollRate;
         this.useControlledScrolling = Utils.isOuseRdp(viewable.getContext());
+        // Single-handed mode uses confirmed taps to reposition its controls.
+        immediateTap = useControlledScrolling && !(this instanceof TouchInputHandlerSingleHanded);
         // scrollRate is a unitless scale factor. The historical behaviour
         // corresponds to scrollRate == 1.0f: maxSwipeSpeed cap of 7 and a
         // baseSwipeDist of 10dp. Higher rates raise the cap and shrink the
@@ -344,22 +348,27 @@ abstract class TouchInputHandlerGeneric extends GestureDetector.SimpleOnGestureL
         scrollDown = false;
     }
 
-    /**
-     * @see android.view.GestureDetector.SimpleOnGestureListener#onSingleTapConfirmed(android.view.MotionEvent)
-     */
     @Override
-    public boolean onSingleTapConfirmed(@NonNull MotionEvent e) {
-        GeneralUtils.debugLog(debugLogging, TAG, "onSingleTapConfirmed, e: " + e);
-        performLeftClick(e);
+    public boolean onSingleTapUp(@NonNull MotionEvent e) {
+        if (!immediateTap) return false;
+        // Send on finger lift without waiting for Android's double-tap timeout.
+        tapX = getX(e);
+        tapY = getY(e);
+        performLeftClick(tapX, tapY, e.getMetaState());
         return true;
     }
 
-    private void performLeftClick(MotionEvent e) {
-        int metaState = e.getMetaState();
+    @Override
+    public boolean onSingleTapConfirmed(@NonNull MotionEvent e) {
+        if (!immediateTap) performLeftClick(getX(e), getY(e), e.getMetaState());
+        return true;
+    }
+
+    private void performLeftClick(int x, int y, int metaState) {
         touchInputDelegate.showActionBar();
-        remoteInput.getPointer().leftButtonDown(getX(e), getY(e), metaState);
-        SystemClock.sleep(50);
-        remoteInput.getPointer().releaseButton(getX(e), getY(e), metaState);
+        remoteInput.getPointer().leftButtonDown(x, y, metaState);
+        if (!(remoteInput.getPointer() instanceof RemoteRdpPointer)) SystemClock.sleep(50);
+        remoteInput.getPointer().releaseButton(x, y, metaState);
         viewable.movePanToMakePointerVisible();
     }
 
@@ -368,15 +377,20 @@ abstract class TouchInputHandlerGeneric extends GestureDetector.SimpleOnGestureL
      */
     @Override
     public boolean onDoubleTap(MotionEvent e) {
+        if (immediateTap) {
+            // The first click was sent on UP. Keep the second at the same desktop pixel.
+            performLeftClick(tapX, tapY, e.getMetaState());
+            return true;
+        }
         GeneralUtils.debugLog(debugLogging, TAG, "onDoubleTap, e: " + e);
 
         int metaState = e.getMetaState();
         remoteInput.getPointer().leftButtonDown(getX(e), getY(e), metaState);
-        SystemClock.sleep(50);
+        if (!(remoteInput.getPointer() instanceof RemoteRdpPointer)) SystemClock.sleep(50);
         remoteInput.getPointer().releaseButton(getX(e), getY(e), metaState);
-        SystemClock.sleep(50);
+        if (!(remoteInput.getPointer() instanceof RemoteRdpPointer)) SystemClock.sleep(50);
         remoteInput.getPointer().leftButtonDown(getX(e), getY(e), metaState);
-        SystemClock.sleep(50);
+        if (!(remoteInput.getPointer() instanceof RemoteRdpPointer)) SystemClock.sleep(50);
         remoteInput.getPointer().releaseButton(getX(e), getY(e), metaState);
         viewable.movePanToMakePointerVisible();
         return true;
@@ -454,9 +468,16 @@ abstract class TouchInputHandlerGeneric extends GestureDetector.SimpleOnGestureL
     @SuppressLint("ObsoleteSdkInt")
     @Override
     public boolean onTouchEvent(MotionEvent e) {
-        GeneralUtils.debugLog(debugLogging, TAG, "onTouchEvent, e: " + e);
+        if (debugLogging) GeneralUtils.debugLog(true, TAG, "onTouchEvent, e: " + e);
 
         final int action = e.getActionMasked();
+        if (action == MotionEvent.ACTION_CANCEL && remoteInput.getPointer() instanceof RemoteRdpPointer pointer) {
+            pointer.cancelHeldButtons();
+            endDragModesAndScrolling();
+            scalingGestureDetector.onTouchEvent(e);
+            gestureDetector.onTouchEvent(e);
+            return true;
+        }
         final int index = e.getActionIndex();
         final int pointerID = e.getPointerId(index);
         final int meta = e.getMetaState();

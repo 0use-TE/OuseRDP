@@ -148,7 +148,7 @@ public abstract class RemotePointer {
             pointerMask = 0;
 
         if (shouldBeRightClick(e)) {
-            rightClickMouse(combinedMetastate);
+            rightClickMouse(down, combinedMetastate);
             used = true;
         } else if (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN || keyCode == KeyEvent.KEYCODE_VOLUME_UP) {
             scrollMouse(keyCode, e);
@@ -164,7 +164,7 @@ public abstract class RemotePointer {
         return used;
     }
 
-    private void rightClickMouse(int combinedMetastate) {
+    protected void rightClickMouse(boolean down, int combinedMetastate) {
         rightButtonDown(getX(), getY(), combinedMetastate);
         SystemClock.sleep(5);
         moveMouseButtonUp();

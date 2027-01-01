@@ -183,6 +183,8 @@ public class RdpCommunicator extends RfbConnectable implements RdpKeyboardMapper
             }
     );
 
+    private final RdpInputQueue inputQueue = new RdpInputQueue(inputExecutor);
+
     public RdpCommunicator(Connection connection,
                            Context context, Handler handler, Viewable viewable,
                            String rdpFileName, String username, String domain, String password,
@@ -294,31 +296,31 @@ public class RdpCommunicator extends RfbConnectable implements RdpKeyboardMapper
 
     @Override
     public synchronized void writePointerEvent(int x, int y, int metaState, int pointerMask, boolean rel) {
-        this.metaState = metaState;
         boolean down = (pointerMask & RemotePointer.POINTER_DOWN_MASK) != 0;
         if (down) {
-            sendModifierKeys(true);
+            sendModifierKeys(metaState, true);
         }
-        sendRemoteMouseEventOnNewThread(x, y, pointerMask);
+        sendRemoteMouseEventOnNewThread(x, y, pointerMask, metaState);
         if (!down) {
-            sendModifierKeys(false);
+            sendModifierKeys(metaState, false);
         }
 
     }
 
     public synchronized void writeWheelEvent(int x, int y, int metaState, int wheelFlags) {
-        this.metaState = metaState;
-        sendModifierKeys(true);
-        sendRemoteMouseEventOnNewThread(x, y, wheelFlags);
-        sendModifierKeys(false);
+        sendModifierKeys(metaState, true);
+        sendRemoteMouseEventOnNewThread(x, y, wheelFlags, metaState);
+        sendModifierKeys(metaState, false);
     }
 
-    private void sendRemoteMouseEventOnNewThread(int x, int y, int pointerMask) {
-        runMethodOnInputThread(() -> sendRemoteMouseEvent(x, y, pointerMask));
+    private void sendRemoteMouseEventOnNewThread(int x, int y, int pointerMask, int metaState) {
+        // DOWN on a drag move is local state, not another button transition.
+        boolean hover = pointerMask == 0x0800 && metaState == 0;
+        int flags = pointerMask == (0x0800 | RemotePointer.POINTER_DOWN_MASK) ? 0x0800 : pointerMask;
+        runMethodOnInputThread(hover, () -> sendRemoteMouseEvent(x, y, flags));
     }
 
     private synchronized void sendRemoteMouseEvent(int x, int y, int pointerMask) {
-        sleepBetweenInputEvents(3);
         if (LibFreeRDP.sendCursorEvent(session.getInstance(), x, y, pointerMask)) heldInput.pointer(x, y, pointerMask);
     }
 
@@ -329,7 +331,7 @@ public class RdpCommunicator extends RfbConnectable implements RdpKeyboardMapper
         // The key event is sent to the KeyboardMapper from RemoteRdpKeyboard, and
         // when processed through the keyboard mapper, it ends up in one of the KeyProcessingListener
         // methods defined here.
-        GeneralUtils.debugLog(this.debugLogging, TAG, "writeKeyEvent: setting metaState to: " + metaState);
+        if (debugLogging) GeneralUtils.debugLog(true, TAG, "writeKeyEvent, metaState: " + metaState);
         this.metaState = metaState;
     }
 
@@ -375,11 +377,16 @@ public class RdpCommunicator extends RfbConnectable implements RdpKeyboardMapper
     }
 
     private void sendModifierKeys(boolean down) {
+        sendModifierKeys(metaState, down);
+    }
+
+    private void sendModifierKeys(int metaState, boolean down) {
+        if (metaState == 0) return;
         for (int modifierMask : modifierMap.keySet()) {
             if (remoteKeyboardState.shouldSendModifier(metaState, modifierMask, down)) {
                 Integer modifier = modifierMap.get(modifierMask);
                 if (modifier != null) {
-                    GeneralUtils.debugLog(this.debugLogging, TAG, "sendModifierKeys, modifierMask:" +
+                    if (debugLogging) GeneralUtils.debugLog(true, TAG, "sendModifierKeys, modifierMask:" +
                             modifierMask + ", sending: " + modifier + ", down: " + down);
                     sendKeyEventOnNewThread(modifier, down);
                     remoteKeyboardState.updateRemoteMetaState(modifierMask, down);
@@ -392,8 +399,7 @@ public class RdpCommunicator extends RfbConnectable implements RdpKeyboardMapper
     // KeyboardMapper.KeyProcessingListener implementation
     @Override
     public void processVirtualKey(int virtualKeyCode, boolean down) {
-        GeneralUtils.debugLog(this.debugLogging, TAG, "processVirtualKey: " +
-                "Processing VK key: " + virtualKeyCode + ". Is it down: " + down);
+        if (debugLogging) GeneralUtils.debugLog(true, TAG, "processVirtualKey, down: " + down);
 
         if (down) {
             sendModifierKeys(true);
@@ -410,14 +416,12 @@ public class RdpCommunicator extends RfbConnectable implements RdpKeyboardMapper
     }
 
     private synchronized void sendKeyEvent(int virtualKeyCode, boolean down) {
-        sleepBetweenInputEvents(5);
         if (LibFreeRDP.sendKeyEvent(session.getInstance(), virtualKeyCode, down)) heldInput.key(virtualKeyCode, down, false);
     }
 
     @Override
     public void processUnicodeKey(int unicodeKey, boolean down, boolean suppressMetaState) {
-        GeneralUtils.debugLog(this.debugLogging, TAG, "processUnicodeKey: " +
-                "Processing unicode key: " + unicodeKey + ", down: " + down +
+        if (debugLogging) GeneralUtils.debugLog(true, TAG, "processUnicodeKey, down: " + down +
                 ", metaState: " + metaState + ", suppressMetaState: " + suppressMetaState);
         if (down && !suppressMetaState) {
             sendModifierKeys(true);
@@ -433,25 +437,21 @@ public class RdpCommunicator extends RfbConnectable implements RdpKeyboardMapper
     }
 
     private void runMethodOnInputThread(Runnable runnable) {
-        if (disconnectRequested || session == null || inputExecutor.isShutdown()) return;
-        long instance = session.getInstance();
-        try { inputExecutor.submit(() -> {
+        runMethodOnInputThread(false, runnable);
+    }
+
+    private void runMethodOnInputThread(boolean hover, Runnable runnable) {
+        SessionState owner = session;
+        if (disconnectRequested || owner == null || inputExecutor.isShutdown()) return;
+        inputQueue.enqueue(owner, hover, () -> {
             synchronized (RdpCommunicator.this) {
-                if (!disconnectRequested && isInNormalProtocol && current(instance)) runnable.run();
+                if (!disconnectRequested && isInNormalProtocol && session == owner) runnable.run();
             }
-        }); } catch (java.util.concurrent.RejectedExecutionException ignored) { /* Closing the session. */ }
+        });
     }
 
     private synchronized void sendUnicodeKey(int unicodeKey, boolean down) {
-        sleepBetweenInputEvents(5);
         if (LibFreeRDP.sendUnicodeKeyEvent(session.getInstance(), unicodeKey, down)) heldInput.key(unicodeKey, down, true);
-    }
-
-    private static void sleepBetweenInputEvents(int millis) {
-        try {
-            Thread.sleep(millis);
-        } catch (InterruptedException ignored) {
-        }
     }
 
     @Override
@@ -639,14 +639,11 @@ public class RdpCommunicator extends RfbConnectable implements RdpKeyboardMapper
 
     /** action: 0=begin, 1=update, 2=end. Preserve ordering with keyboard/mouse input. */
     public void writeTouchEvent(int action, int id, int x, int y) {
-        long instance = session.getInstance();
-        runMethodOnInputThread(() -> NativeRdpTouch.send(instance, action, id, x, y));
+        runMethodOnInputThread(() -> NativeRdpTouch.send(session.getInstance(), action, id, x, y));
     }
 
     public void cancelTouches() {
-        if (session == null) return;
-        long instance = session.getInstance();
-        runMethodOnInputThread(() -> NativeRdpTouch.cancel(instance));
+        runMethodOnInputThread(() -> NativeRdpTouch.cancel(session.getInstance()));
     }
 
     @Override

@@ -6,11 +6,8 @@ import android.os.Handler;
 import com.undatech.opaque.InputCarriable;
 import com.undatech.opaque.RdpCommunicator;
 import com.undatech.opaque.Viewable;
-import com.undatech.opaque.util.GeneralUtils;
 
 public class RemoteRdpPointer extends RemotePointer {
-    private static final String TAG = "RemoteRdpPointer";
-
     private final static int POINTER_FLAGS_WHEEL = 0x0200; // 512
     private final static int POINTER_FLAGS_WHEEL_NEGATIVE = 0x0100; // 256
     /*
@@ -24,6 +21,7 @@ public class RemoteRdpPointer extends RemotePointer {
     private static final int MOUSE_BUTTON_SCROLL_UP = POINTER_FLAGS_WHEEL | 0x0078;
     private static final int MOUSE_BUTTON_SCROLL_DOWN = POINTER_FLAGS_WHEEL | POINTER_FLAGS_WHEEL_NEGATIVE | 0x0088;
     private final RdpCommunicator rdp;
+    private int dragModifiers;
 
     public RemoteRdpPointer(
             RdpCommunicator rdp, Context context, InputCarriable remoteInput,
@@ -54,6 +52,12 @@ public class RemoteRdpPointer extends RemotePointer {
     }
 
     @Override
+    protected void rightClickMouse(boolean down, int metaState) {
+        if (down) rightButtonDown(pointerX, pointerY, metaState);
+        else if (prevPointerMask == (MOUSE_BUTTON_RIGHT | POINTER_DOWN_MASK)) releaseHeldButton();
+    }
+
+    @Override
     public void rightButtonDown(int x, int y, int metaState) {
         pointerMask = MOUSE_BUTTON_RIGHT | POINTER_DOWN_MASK;
         sendButtonDownOrMoveButtonDown(x, y, metaState);
@@ -61,14 +65,12 @@ public class RemoteRdpPointer extends RemotePointer {
 
     @Override
     public void scrollUp(int x, int y, int metaState) {
-        pointerMask = MOUSE_BUTTON_SCROLL_UP | POINTER_DOWN_MASK;
-        sendPointerEvent(x, y, metaState, false);
+        rdp.writeWheelEvent(x, y, metaState | remoteInput.getKeyboard().getMetaState(), MOUSE_BUTTON_SCROLL_UP);
     }
 
     @Override
     public void scrollDown(int x, int y, int metaState) {
-        pointerMask = MOUSE_BUTTON_SCROLL_DOWN | POINTER_DOWN_MASK;
-        sendPointerEvent(x, y, metaState, false);
+        rdp.writeWheelEvent(x, y, metaState | remoteInput.getKeyboard().getMetaState(), MOUSE_BUTTON_SCROLL_DOWN);
     }
 
     void sendWheelSteps(int steps, int metaState) {
@@ -105,13 +107,13 @@ public class RemoteRdpPointer extends RemotePointer {
 
     @Override
     public void moveMouse(int x, int y, int metaState) {
-        pointerMask = MOUSE_BUTTON_MOVE | prevPointerMask;
+        pointerMask = MOUSE_BUTTON_MOVE;
         sendPointerEvent(x, y, metaState, true);
     }
 
     @Override
     public void moveMouseButtonDown(int x, int y, int metaState) {
-        pointerMask = MOUSE_BUTTON_MOVE | POINTER_DOWN_MASK;
+        pointerMask = MOUSE_BUTTON_MOVE;
         sendPointerEvent(x, y, metaState, true);
     }
 
@@ -129,7 +131,6 @@ public class RemoteRdpPointer extends RemotePointer {
     public void releaseButton(int x, int y, int metaState) {
         pointerMask = MOUSE_BUTTON_MOVE;
         sendPointerEvent(x, y, metaState, false);
-        prevPointerMask = 0;
     }
 
     /**
@@ -137,27 +138,46 @@ public class RemoteRdpPointer extends RemotePointer {
      */
     private void sendPointerEvent(int x, int y, int metaState, boolean isMoving) {
 
-        int combinedMetaState = metaState | remoteInput.getKeyboard().getMetaState();
-
-        // Save the previous pointer mask other than action_move, so we can
-        // send it with the pointer flag "not down" to clear the action.
+        if (canvas == null) return;
+        int width = canvas.getImageWidth(), height = canvas.getImageHeight();
+        if (width <= 0 || height <= 0) {
+            // The framebuffer can disappear during resize. Still finish an active drag.
+            if (!isMoving && pointerMask == MOUSE_BUTTON_MOVE) releaseHeldButton();
+            return;
+        }
+        int nextX = Math.max(0, Math.min(x, width - 1));
+        int nextY = Math.max(0, Math.min(y, height - 1));
+        boolean moved = nextX != pointerX || nextY != pointerY;
+        if (moved) {
+            canvas.invalidateMousePosition();
+            pointerX = nextX;
+            pointerY = nextY;
+        }
+        int modifiers = metaState | remoteInput.getKeyboard().getMetaState();
+        boolean dragging = prevPointerMask != 0;
+        // Hover events also arrive via releaseButton. Preserve those, but avoid
+        // an extra MOVE on every stationary click or drag release.
+        if (moved || isMoving || (!dragging && pointerMask == MOUSE_BUTTON_MOVE)) {
+            int flags = dragging ? MOUSE_BUTTON_MOVE | POINTER_DOWN_MASK : MOUSE_BUTTON_MOVE;
+            if (dragging) dragModifiers |= modifiers;
+            rdp.writePointerEvent(pointerX, pointerY, modifiers, flags, false);
+        }
         if (!isMoving) {
-            // If this is a new mouse down event, release previous button pressed to avoid confusing the remote OS.
-            if (prevPointerMask != 0 && prevPointerMask != pointerMask) {
-                int upPointerMask = prevPointerMask & ~POINTER_DOWN_MASK;
-                GeneralUtils.debugLog(this.debugLogging, TAG, "Sending mouse up event at: " + pointerX +
-                        ", " + pointerY + " with prevPointerMask: " + prevPointerMask + ", upPointerMask: " + upPointerMask);
-                protocomm.writePointerEvent(pointerX, pointerY, combinedMetaState, upPointerMask, false);
+            releaseHeldButton();
+            if (pointerMask != MOUSE_BUTTON_MOVE) {
+                prevPointerMask = pointerMask;
+                dragModifiers = modifiers;
+                rdp.writePointerEvent(pointerX, pointerY, modifiers, pointerMask, false);
             }
-            prevPointerMask = pointerMask;
         }
+        if (moved) canvas.invalidateMousePosition();
+    }
 
-        if (canvas != null) {
-            canvas.invalidateMousePosition();
-            setNewPointerPosition(x, y);
-            protocomm.writePointerEvent(pointerX, pointerY, combinedMetaState, MOUSE_BUTTON_MOVE | pointerMask, false);
-            protocomm.writePointerEvent(pointerX, pointerY, combinedMetaState, pointerMask, false);
-            canvas.invalidateMousePosition();
-        }
+    private void releaseHeldButton() {
+        if (prevPointerMask == 0) return;
+        // The software modifier may have been toggled off before the button UP.
+        rdp.writePointerEvent(pointerX, pointerY, dragModifiers, prevPointerMask & ~POINTER_DOWN_MASK, false);
+        prevPointerMask = 0;
+        dragModifiers = 0;
     }
 }
