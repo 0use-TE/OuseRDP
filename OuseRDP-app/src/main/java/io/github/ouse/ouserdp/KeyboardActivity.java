@@ -23,6 +23,17 @@ public final class KeyboardActivity extends AppCompatActivity implements Windows
     private String selected, label;
     private int heldDevice, heldCode;
     private boolean armed, held;
+    private final DeskKeysLink deskKeys = new DeskKeysLink(this);
+
+    private void syncKeyboard() {
+        deskKeys.update(!hasWindowFocus() ? DeskKeysLink.RELEASE :
+                armed || held ? DeskKeysLink.DETECT : DeskKeysLink.LOCAL);
+    }
+
+    @Override public void onWindowFocusChanged(boolean focus) {
+        super.onWindowFocusChanged(focus);
+        syncKeyboard();
+    }
     private int dp(int x) { return Math.round(x * getResources().getDisplayMetrics().density); }
 
     @Override protected void onCreate(Bundle state) {
@@ -51,11 +62,22 @@ public final class KeyboardActivity extends AppCompatActivity implements Windows
         custom.setChecked(rules.getBoolean(KeyboardRules.CUSTOM, false));
         custom.setOnCheckedChangeListener((v, on) -> rules.edit().putBoolean(KeyboardRules.CUSTOM, on).apply());
         column.addView(custom);
+        var cooperate = new androidx.appcompat.widget.SwitchCompat(this);
+        cooperate.setText("OuseDeskKeys 自动协同");
+        cooperate.setMinHeight(dp(52));
+        cooperate.setChecked(rules.getBoolean(DeskKeysLink.ENABLED, true));
+        cooperate.setOnCheckedChangeListener((v, on) -> {
+            rules.edit().putBoolean(DeskKeysLink.ENABLED, on).apply();
+            syncKeyboard();
+        });
+        column.addView(cooperate);
+        text("远程键盘或按键检测接管时，配套版本的 DeskKeys 暂停本地快捷键。切回 Android 或离开窗口后恢复。", 15);
         toggle = button(column, KeyboardRules.shortcut(this) + " · 切换键盘", this::chooseSwitch);
         text("请先开启键盘无障碍服务。点检测后按一个外接键盘按键，仅显示本次结果，不记录输入历史。系统或固件截留的按键可能无法检测。", 15);
         status = text("等待检测", 17);
         detect = button(column, "检测一个按键", () -> {
             armed = !armed;
+            syncKeyboard();
             selected = null;
             bind.setEnabled(false);
             detect.setText(armed ? "取消检测" : "检测一个按键");
@@ -91,10 +113,13 @@ public final class KeyboardActivity extends AppCompatActivity implements Windows
 
     @Override protected void onResume() {
         super.onResume();
+        deskKeys.resume();
+        syncKeyboard();
         WindowsKeyCaptureService.listen(this);
     }
 
     @Override protected void onPause() {
+        deskKeys.pause();
         WindowsKeyCaptureService.stopListening(this);
         armed = held = false;
         detect.setText("检测一个按键");
@@ -109,7 +134,7 @@ public final class KeyboardActivity extends AppCompatActivity implements Windows
     @Override public boolean inspect(KeyEvent e) {
         if (!hasWindowFocus()) return false;
         if (held && heldDevice == e.getDeviceId() && heldCode == e.getKeyCode()) {
-            if (e.getAction() == KeyEvent.ACTION_UP) held = false;
+            if (e.getAction() == KeyEvent.ACTION_UP) { held = false; syncKeyboard(); }
             return true;
         }
         if (!armed || e.getAction() != KeyEvent.ACTION_DOWN || e.getRepeatCount() != 0) return false;

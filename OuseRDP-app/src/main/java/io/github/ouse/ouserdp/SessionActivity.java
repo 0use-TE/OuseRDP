@@ -43,6 +43,14 @@ public final class SessionActivity extends RemoteCanvasActivity {
     }
     private NativeTouchInput nativeTouch;
     private TextView connectionStatus;
+    private final DeskKeysLink deskKeys = new DeskKeysLink(this);
+
+    private void syncKeyboard() {
+        RdpCommunicator backend = rdp();
+        deskKeys.update(DeskKeysLink.route(hasWindowFocus(), backend != null && backend.isInNormalProtocol(),
+                WindowsKeyCaptureService.isAndroidKeyboardMode(this)));
+    }
+
     private TextView keyboardStatus;
     private KeyboardServiceMonitor keyboardHealth;
     private final Handler sessionHandler = new Handler(Looper.getMainLooper());
@@ -107,6 +115,8 @@ public final class SessionActivity extends RemoteCanvasActivity {
             displayResize.reconnect();
             updateDisplay();
         }
+        if (state == RdpCommunicator.ConnectionState.CONNECTED) syncKeyboard();
+        else deskKeys.update(DeskKeysLink.route(hasWindowFocus(), false, false));
         connectionStatus.setText(stateText(state, attempt, delay));
         connectionStatus.setVisibility(state == RdpCommunicator.ConnectionState.CONNECTED ? View.GONE : View.VISIBLE);
     }
@@ -238,7 +248,7 @@ public final class SessionActivity extends RemoteCanvasActivity {
     }
 
     private void chooseRouting() {
-        new MaterialAlertDialogBuilder(this).setTitle("键盘路由")
+        new MaterialAlertDialogBuilder(this).setTitle("键盘路由 · " + deskKeys.status())
                 .setItems(new String[]{"Windows", "Android", "自定义映射", "检测与编辑映射"}, (d,i) -> {
                     if (i == 3) { startActivity(new Intent(this, KeyboardActivity.class)); return; }
                     if (i != 1) KeyboardRules.prefs(this).edit().putBoolean(KeyboardRules.CUSTOM, i == 2).apply();
@@ -464,6 +474,7 @@ public final class SessionActivity extends RemoteCanvasActivity {
 
     @Override
     protected void onPause() {
+        deskKeys.pause();
         if (keyboardHealth != null) keyboardHealth.stop();
         if (nativeTouch != null) nativeTouch.cancel();
         compatibleGesture = three = false;
@@ -472,6 +483,7 @@ public final class SessionActivity extends RemoteCanvasActivity {
 
     @Override protected void onResume() {
         super.onResume();
+        deskKeys.resume();
         preferNative = options().getBoolean("ouseNative", true);
         onKeyboardRoutingChanged(WindowsKeyCaptureService.isAndroidKeyboardMode(this));
         if (keyboardHealth != null) keyboardHealth.start();
@@ -485,6 +497,7 @@ public final class SessionActivity extends RemoteCanvasActivity {
     }
 
     @Override protected void onKeyboardRoutingChanged(boolean androidMode) {
+        syncKeyboard();
         if (keyboardStatus != null) {
             keyboardStatus.setText("键盘：Android · " + KeyboardRules.shortcut(this) + " 返回 Windows");
             keyboardStatus.setVisibility(androidMode ? View.VISIBLE : View.GONE);
@@ -513,6 +526,7 @@ public final class SessionActivity extends RemoteCanvasActivity {
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
+        syncKeyboard();
         if (!hasFocus && nativeTouch != null) nativeTouch.cancel();
     }
 

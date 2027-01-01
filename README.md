@@ -8,6 +8,12 @@ OuseRDP 是基于 [iiordanov/remote-desktop-clients](https://github.com/iiordano
 
 ![OuseRDP 电脑列表，使用演示连接信息](site/assets/connections.png)
 
+## 与 OuseDeskKeys 协同
+
+v0.1.20 起可搭配 [OuseDeskKeys v0.1.11 或更新版](https://github.com/0use-TE/OuseDeskKeys/releases/latest)。请安装同一签名的版本并分别启用两个无障碍服务。协同默认开启，可在「键盘检测与映射」关闭。
+
+远程会话获得输入焦点且 Windows 或自定义模式生效时，DeskKeys 暂停本地快捷键。按 Ctrl+Alt+F12（默认）切回 Android 或移开焦点后恢复。自定义模式按整个会话让行，暂不支持为每个组合键指定应用。按键检测期间同样让行。两个应用只同步窗口控制状态，不传递按键内容。
+
 ## 为平板使用做的改进
 
 - **简单连接**：添加电脑、保存连接配置，点选进入远程桌面。
