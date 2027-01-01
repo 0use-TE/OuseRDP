@@ -39,6 +39,14 @@ final class WindowsKeyCapture {
             if (canStart && event.getAction() == KeyEvent.ACTION_DOWN) physicalModifiers.add(key);
             else if (event.getAction() == KeyEvent.ACTION_UP) physicalModifiers.remove(key);
         }
+        // A fresh unmodified press proves that Ctrl/Alt are no longer down, even if
+        // the keyboard or system lost an up event while the window changed focus.
+        if (localShortcutDevices.contains(device) && event.getAction() == KeyEvent.ACTION_DOWN
+                && event.getRepeatCount() == 0 && !event.isAltPressed() && !event.isCtrlPressed()
+                && !KeyEvent.isModifierKey(code) && code != switchKey) {
+            localShortcutDevices.remove(device);
+            for (var it = physicalModifiers.iterator(); it.hasNext();) if (it.next().first == device) it.remove();
+        }
         // Finish consuming the mode-switch chord even after Android takes focus away.
         // No partially held modifiers may reach Windows when the session regains focus.
         if (localShortcutDevices.contains(device)) {
@@ -80,7 +88,10 @@ final class WindowsKeyCapture {
             return false;
         }
 
-        if (androidKeyboardMode) return false;
+        if (androidKeyboardMode) {
+            if (event.getRepeatCount() == 0) awaitingRelease.remove(key);
+            return false;
+        }
 
         if (event.getRepeatCount() > 0) {
             KeyEvent original = pressed.get(key);

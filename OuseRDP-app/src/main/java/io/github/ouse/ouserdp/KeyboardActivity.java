@@ -11,6 +11,7 @@ import com.google.android.material.button.MaterialButton;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import com.iiordanov.bVNC.KeyboardRules;
 import com.iiordanov.bVNC.WindowsKeyCaptureService;
+import com.iiordanov.bVNC.ChordRules;
 import java.util.ArrayList;
 import java.util.TreeMap;
 
@@ -85,6 +86,7 @@ public final class KeyboardActivity extends AppCompatActivity implements Windows
         });
         bind = button(column, "设置映射", () -> chooseTarget(selected, label));
         bind.setEnabled(false);
+        button(column, "组合键映射", this::chooseChord);
         button(column, "检查无障碍服务", () -> KeyboardServiceHealth.showRecovery(this));
         text("已保存的映射 · 点击修改或恢复默认", 16);
         saved = new LinearLayout(this);
@@ -187,6 +189,37 @@ public final class KeyboardActivity extends AppCompatActivity implements Windows
             if (i != 0) custom.setChecked(true);
             status.setText(title + "\n" + names[i]);
             refresh();
+        }).show();
+    }
+
+    private void chooseChord() {
+        var choices = ChordRules.choices;
+        String[] rows = new String[choices.size()];
+        for (int i = 0; i < rows.length; i++) {
+            var c = choices.get(i);
+            int id = rules.getInt(ChordRules.pref(c.id()), 0);
+            var target = ChordRules.find(id);
+            rows[i] = c.name() + " → " + (id == -1 ? "DeskKeys" : target == null ? "默认" : target.name());
+        }
+        new MaterialAlertDialogBuilder(this).setTitle("选择组合键").setItems(rows, (dialog,index) -> {
+            var source = choices.get(index);
+            var names = new ArrayList<String>();
+            var ids = new ArrayList<Integer>();
+            names.add("恢复默认"); ids.add(0);
+            if (source.deskKeys()) {
+                names.add("交给 DeskKeys（需 0.1.12 并开启对应功能）");
+                ids.add(-1);
+            }
+            for (var c : choices) {
+                names.add("Windows · " + c.name());
+                ids.add(c.id());
+            }
+            new MaterialAlertDialogBuilder(this).setTitle(source.name()).setItems(names.toArray(new String[0]), (d,i) -> {
+                ChordRules.save(rules, source, ids.get(i));
+                if (i != 0) custom.setChecked(true);
+                status.setText(source.name() + " → " + names.get(i));
+                syncKeyboard();
+            }).show();
         }).show();
     }
 

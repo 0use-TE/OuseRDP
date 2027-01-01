@@ -17,9 +17,13 @@ final class FrameUpdateScheduler {
 
     void request(Rect bounds) {
         if (bounds == null || bounds.isEmpty()) return;
+        request(bounds.left, bounds.top, bounds.right, bounds.bottom);
+    }
+
+    private void request(int left, int top, int right, int bottom) {
         long ticket;
         synchronized (this) {
-            pending.union(bounds);
+            pending.union(left, top, right, bottom);
             if (scheduled) return;
             scheduled = true;
             ticket = generation;
@@ -44,9 +48,20 @@ final class FrameUpdateScheduler {
         pending.setEmpty();
     }
 
+    // No Rect allocation per damage notification. One snapshot per display frame.
+    void requestView(float x, float y, float w, float h, float shiftX, float shiftY, float scale) {
+        if (!valid(x, y, w, h, shiftX, shiftY, scale)) return;
+        request((int) Math.floor((x - shiftX - 1) * scale), (int) Math.floor((y - shiftY - 1) * scale),
+                (int) Math.ceil((x - shiftX + w + 1) * scale), (int) Math.ceil((y - shiftY + h + 1) * scale));
+    }
+
+    private static boolean valid(float x, float y, float w, float h, float shiftX, float shiftY, float scale) {
+        float all = x + y + w + h + shiftX + shiftY + scale;
+        return w > 0 && h > 0 && scale > 0 && !Float.isNaN(all) && !Float.isInfinite(all);
+    }
+
     static Rect viewBounds(float x, float y, float w, float h, float shiftX, float shiftY, float scale) {
-        if (w <= 0 || h <= 0 || scale <= 0 || Float.isNaN(x + y + w + h + shiftX + shiftY + scale)
-                || Float.isInfinite(x + y + w + h + shiftX + shiftY + scale)) return new Rect();
+        if (!valid(x, y, w, h, shiftX, shiftY, scale)) return new Rect();
         // Round outwards: thin updates and fractional zoom must not leave stale edge pixels.
         return new Rect((int) Math.floor((x - shiftX - 1) * scale),
                 (int) Math.floor((y - shiftY - 1) * scale),

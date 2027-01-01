@@ -162,11 +162,21 @@ public final class ConnectionsActivity extends AppCompatActivity {
     @Override
     protected void onResume() {
         super.onResume();
+        keyboardLink.resume();
+        keyboardLink.update(hasWindowFocus() ? DeskKeysLink.LOCAL : DeskKeysLink.RELEASE);
         refreshConnections();
         keyboardHealth.start();
     }
 
+    private final DeskKeysLink keyboardLink = new DeskKeysLink(this);
+
+    @Override public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        keyboardLink.update(focused ? DeskKeysLink.LOCAL : DeskKeysLink.RELEASE);
+    }
+
     @Override protected void onPause() {
+        keyboardLink.pause();
         if (keyboardHealth != null) keyboardHealth.stop();
         super.onPause();
     }

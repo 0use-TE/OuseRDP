@@ -15,6 +15,15 @@ public final class WindowsKeyCaptureService extends AccessibilityService
         implements InputManager.InputDeviceListener {
     // The service callbacks and activity lifecycle both run on the main thread.
     private static final WindowsKeyCapture capture = new WindowsKeyCapture();
+    private static final ChordCapture chords = new ChordCapture();
+    private static final ChordCapture.Sink sink = new ChordCapture.Sink() {
+        public void original(KeyEvent key) { captureKey(key, true, true, KeyboardRules.prefs(session)); }
+        public void chord(int[] keys) {
+            if (session != null && session.canSendCapturedKeys() &&
+                    session.getRemoteConnection().getRfbConn() instanceof com.undatech.opaque.RdpCommunicator backend)
+                backend.sendShortcut(keys);
+        }
+    };
     private static RemoteCanvasActivity session;
     private static volatile WindowsKeyCaptureService connectedService;
     private boolean inputListenerRegistered;
@@ -39,6 +48,7 @@ public final class WindowsKeyCaptureService extends AccessibilityService
     static void attach(RemoteCanvasActivity activity) {
         if (session != activity) {
             capture.releaseKeys(WindowsKeyCaptureService::sendKey);
+            chords.release();
             session = activity;
             if (modeOwner.get() != activity) {
                 capture.useRemoteKeyboard();
@@ -56,6 +66,7 @@ public final class WindowsKeyCaptureService extends AccessibilityService
 
     static void releaseKeys(RemoteCanvasActivity activity) {
         if (session == activity) {
+            chords.release();
             capture.releaseKeys(activity::sendCapturedKey);
         }
     }
@@ -109,6 +120,7 @@ public final class WindowsKeyCaptureService extends AccessibilityService
         boolean sessionActive = session != null && session.hasWindowFocus()
                 && session.canSendCapturedKeys();
         if (!sessionActive) {
+            chords.release();
             capture.releaseKeys(WindowsKeyCaptureService::sendKey);
         }
         boolean extended = session != null && session.capturesExtendedShortcuts();
@@ -118,8 +130,14 @@ public final class WindowsKeyCaptureService extends AccessibilityService
                 && device.getKeyboardType() == InputDevice.KEYBOARD_TYPE_ALPHABETIC;
         android.content.SharedPreferences rules = extended && sessionActive && physicalKeyboard
                 ? KeyboardRules.prefs(session) : null;
+        if (chords.filter(event, capture.isAndroidKeyboardMode() ? null : rules, sink)) return true;
+        return captureKey(event, sessionActive && physicalKeyboard, extended, rules);
+    }
+
+    private static boolean captureKey(KeyEvent event, boolean active, boolean extended,
+                                      android.content.SharedPreferences rules) {
         boolean previousMode = capture.isAndroidKeyboardMode();
-        boolean handled = capture.onKeyEvent(event, sessionActive && physicalKeyboard,
+        boolean handled = capture.onKeyEvent(event, active,
                 extended, WindowsKeyCaptureService::sendKey,
                 rules == null ? 0 : KeyboardRules.target(rules, event),
                 rules == null ? KeyEvent.KEYCODE_F12 : rules.getInt(KeyboardRules.SWITCH, KeyEvent.KEYCODE_F12));
@@ -137,6 +155,7 @@ public final class WindowsKeyCaptureService extends AccessibilityService
 
     @Override
     public void onInterrupt() {
+        chords.release();
         capture.releaseKeys(WindowsKeyCaptureService::sendKey);
     }
 
@@ -159,6 +178,7 @@ public final class WindowsKeyCaptureService extends AccessibilityService
             try { capture.releaseKeys(WindowsKeyCaptureService::sendKey); }
             catch (RuntimeException error) { android.util.Log.e("OuseKeyboard", "Unable to release remote keys during service shutdown", error); }
             finally {
+                chords.release();
                 capture.reset();
             }
             if (session != null) session.onKeyboardRoutingChanged(false);
@@ -178,6 +198,7 @@ public final class WindowsKeyCaptureService extends AccessibilityService
 
     @Override
     public void onInputDeviceRemoved(int deviceId) {
+        chords.remove(deviceId);
         capture.inputDeviceRemoved(deviceId, WindowsKeyCaptureService::sendKey);
         if (session != null) session.releaseRemoteInputs();
     }

@@ -33,6 +33,13 @@ import com.undatech.opaque.RdpCommunicator;
 public final class SessionActivity extends RemoteCanvasActivity {
     private ImageButton controls;
     private SessionPerformance performance;
+    private SessionControlsPosition position;
+    private SessionTools tools;
+    private final AdaptiveDisplay adaptive = new AdaptiveDisplay();
+    private android.content.SharedPreferences profile;
+    private boolean guardTouch, ignoreFinger, adapt;
+    private final Rect area = new Rect(), buttonArea = new Rect();
+    private final int[] location = new int[2];
     private boolean preferNative, three, compatibleGesture, invalidGesture;
     private float threeX, threeY, dx, dy;
     private long threeTime;
@@ -69,7 +76,7 @@ public final class SessionActivity extends RemoteCanvasActivity {
     };
     private final Runnable attachSession = new Runnable() {
         @Override public void run() {
-            if (isFinishing() || isDestroyed()) return;
+            if (!sessionVisible || isFinishing() || isDestroyed() || profile == null) return;
             RdpCommunicator backend = rdp();
             if (backend == null) { sessionHandler.postDelayed(this, 250); return; }
             attachedBackend = backend;
@@ -101,6 +108,7 @@ public final class SessionActivity extends RemoteCanvasActivity {
     void showConnectionState(RdpCommunicator.ConnectionState state, int attempt, int delay) {
         if (isDestroyed() || connectionStatus == null) return;
         if (state != RdpCommunicator.ConnectionState.CONNECTED) {
+            adaptive.reset();
             if (state == RdpCommunicator.ConnectionState.RECONNECTING
                     || state == RdpCommunicator.ConnectionState.WAITING_FOR_NETWORK)
                 getCanvas().holdRecoveryFrame();
@@ -138,6 +146,11 @@ public final class SessionActivity extends RemoteCanvasActivity {
     @Override
     public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        String id = getIntent().getStringExtra("ouseProfile");
+        String suffix = id == null ? "default" : java.util.UUID.nameUUIDFromBytes(
+                id.getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString();
+        profile = getSharedPreferences("ouseSession_" + suffix, MODE_PRIVATE);
+        tools = new SessionTools(this, profile);
         imageClipboard = new ImageClipboardController(this, message -> {
             if (!isFinishing() && !isDestroyed()) android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_SHORT).show();
         });
@@ -192,7 +205,7 @@ public final class SessionActivity extends RemoteCanvasActivity {
         controls.setOnLongClickListener(view -> { toggleRouting(); return true; });
 
         canvas.addView(controls, new FrameLayout.LayoutParams(dp(48), dp(48), Gravity.TOP | Gravity.START));
-        new SessionControlsPosition(canvas, controls, dp(12));
+        position = new SessionControlsPosition(canvas, controls, dp(12));
         connectionStatus = new TextView(this);
         connectionStatus.setTextSize(15);
         connectionStatus.setTextColor(0xFFFFFFFF);
@@ -225,15 +238,22 @@ public final class SessionActivity extends RemoteCanvasActivity {
         params.bottomMargin = dp(68);
         params.leftMargin = dp(12);
         canvas.addView(metrics, params);
-        performance = new SessionPerformance(metrics, getCanvas());
-        sessionHandler.post(attachSession);
+        performance = new SessionPerformance(metrics, getCanvas(), new SessionPerformance.Listener() {
+            public void probe(int ms) {
+                if (adapt && adaptive.sample(ms)) updateDisplay();
+            }
+            public String keyboard() { return mode() + " · " + deskKeys.status(); }
+        });
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED)
             requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 190);
     }
 
     private void updatePerformance() {
         if (performance == null) return;
-        if (sessionVisible && options().getBoolean("ousePerformance", false)) performance.start(rdp());
+        RdpCommunicator backend = rdp();
+        if (backend != null) backend.mergeDragMoves(profile.getBoolean("mergeDrag", false));
+        boolean show = profile.getBoolean("stats", options().getBoolean("ousePerformance", false));
+        if (sessionVisible && (show || adapt)) performance.start(backend, show, profile.getBoolean("detail", false));
         else performance.stop();
     }
 
@@ -290,7 +310,7 @@ public final class SessionActivity extends RemoteCanvasActivity {
         releaseRemoteInputs();
         RdpCommunicator backend = rdp();
         boolean live = backend != null && backend.isInNormalProtocol();
-        boolean stats = options().getBoolean("ousePerformance", false);
+        boolean stats = profile.getBoolean("stats", options().getBoolean("ousePerformance", false));
         ScrollView scroll = new ScrollView(this);
         LinearLayout column = new LinearLayout(this);
         column.setOrientation(LinearLayout.VERTICAL);
@@ -305,22 +325,28 @@ public final class SessionActivity extends RemoteCanvasActivity {
         column.addView(state);
         buttons(column, mode(), (Runnable) this::chooseRouting, preferNative ? "切换到鼠标" : "优先原生触摸", (Runnable) () -> {
             preferNative = !preferNative;
-            options().edit().putBoolean("ouseNative", preferNative).apply();
+            profile.edit().putBoolean("native", preferNative).apply();
             getCanvas().setNativeTouchMode(false);
         });
         if (live) {
-            buttons(column, "Win", (Runnable) () -> chord(0x15B), "Esc", (Runnable) () -> chord(27),
-                    "Tab", (Runnable) () -> chord(9), "F1–F12", (Runnable) this::functionKeys);
-            buttons(column, "Alt+Tab", (Runnable) () -> chord(0xA4,9), "Alt+F4", (Runnable) this::sendRemoteAltF4,
-                    "截屏", (Runnable) () -> chord(0x12C));
-            buttons(column, "Ctrl+Alt+Del", (Runnable) () -> chord(0xA2,0xA4,0x12E),
-                    "屏幕键盘", (Runnable) this::showRemoteWindowsKeyboard);
+            var order = tools.order();
+            for (int i = 0; i < order.size(); i += 3) {
+                var row = new java.util.ArrayList<Object>();
+                for (int n = i; n < Math.min(i + 3, order.size()); n++) {
+                    int id = order.get(n);
+                    row.add(SessionTools.NAMES[id]);
+                    row.add((Runnable) () -> runTool(id));
+                }
+                buttons(column, row.toArray());
+            }
         }
+        buttons(column, "自定义工具", (Runnable) tools::edit, "此电脑偏好", (Runnable) this::preferences,
+                "分辨率", (Runnable) this::resolution);
         Runnable copy = live && backend.canCopyImage() && !imageClipboard.busy() ? () -> pickImage(backend) : null;
         buttons(column, "共享文件夹", (Runnable) () -> startActivity(new Intent(this, SharedFolderActivity.class)),
                 "发送图片", copy);
         buttons(column, stats ? "关闭性能浮层" : "开启性能浮层", (Runnable) () -> {
-            options().edit().putBoolean("ousePerformance", !stats).apply();
+            profile.edit().putBoolean("stats", !stats).apply();
             updatePerformance();
         }, "显示与设置", (Runnable) () -> startActivity(new Intent(this, SettingsActivity.class)));
         Runnable retry = backend != null && !live && !backend.isAuthenticationFailure() && !backend.isClosed()
@@ -328,6 +354,81 @@ public final class SessionActivity extends RemoteCanvasActivity {
         buttons(column, "立即重连", retry, "断开连接", (Runnable) this::finish);
         panel = new MaterialAlertDialogBuilder(this).setTitle("会话控制").setView(scroll)
                 .setNegativeButton("返回桌面", null).show();
+    }
+
+    private void runTool(int id) {
+        switch (id) {
+            case 0 -> chord(0x15B);
+            case 1 -> chord(27);
+            case 2 -> chord(9);
+            case 3 -> functionKeys();
+            case 4 -> chord(0xA4, 9);
+            case 5 -> sendRemoteAltF4();
+            case 6 -> chord(0x12C);
+            case 7 -> chord(0xA2, 0xA4, 0x12E);
+            case 8 -> showRemoteWindowsKeyboard();
+            case 9 -> chord(0x15B, 0x44);
+            case 10 -> chord(0x15B, 0x45);
+            case 11 -> chord(0x15B, 9);
+        }
+    }
+
+    private void preferences() {
+        String[] keys = {"mergeDrag", "touchGuard", "tuck", "detail", "adaptive", "refresh"};
+        String[] names = {"合并拖动轨迹（绘图时关闭）", "屏蔽手指触摸远程桌面", "悬浮球闲置 4 秒后半隐藏",
+                "显示详细性能数据", "弱网自动降低分辨率（需动态分辨率）", "请求屏幕高刷新率"};
+        boolean[] selected = new boolean[keys.length];
+        for (int i = 0; i < keys.length; i++) selected[i] = profile.getBoolean(keys[i], false);
+        new MaterialAlertDialogBuilder(this).setTitle("此电脑的会话偏好")
+                .setMultiChoiceItems(names, selected, (d,i,on) -> selected[i] = on)
+                .setNegativeButton("取消", null)
+                .setPositiveButton("保存", (d,w) -> {
+                    var editor = profile.edit();
+                    for (int i=0; i<keys.length; i++) editor.putBoolean(keys[i], selected[i]);
+                    if (selected[3]) editor.putBoolean("stats", true);
+                    editor.apply();
+                    applyPreferences();
+                    updatePerformance();
+                    updateDisplay();
+                }).show();
+    }
+
+    private void resolution() {
+        int[] limits = {0, 1920, 2560, -1};
+        int limit = profile.getInt("edge", 0), current = 0;
+        for (int i = 0; i < limits.length; i++) if (limits[i] == limit) current = i;
+        String[] sizes = {"跟随全局", "最长边 1920", "最长边 2560", "原始尺寸"};
+        if (!options().getBoolean("ouseDynamicResolution", true)) {
+            new MaterialAlertDialogBuilder(this).setTitle("动态分辨率已关闭")
+                    .setMessage("在显示设置中开启动态分辨率后，可为此电脑单独调整。")
+                    .setPositiveButton("打开设置", (dialog, i) -> startActivity(new Intent(this, SettingsActivity.class)))
+                    .setNegativeButton("取消", null).show();
+            return;
+        }
+        new MaterialAlertDialogBuilder(this).setTitle("此电脑的分辨率上限")
+                .setSingleChoiceItems(sizes, current, (dialog, i) -> {
+                    profile.edit().putInt("edge", limits[i]).apply();
+                    dialog.dismiss();
+                    updateDisplay();
+                }).show();
+    }
+
+    private void applyPreferences() {
+        preferNative = profile.getBoolean("native", options().getBoolean("ouseNative", true));
+        guardTouch = profile.getBoolean("touchGuard", false);
+        position.setAutoHide(profile.getBoolean("tuck", false));
+        adapt = profile.getBoolean("adaptive", false) && options().getBoolean("ouseDynamicResolution", true);
+        if (!adapt) adaptive.reset();
+        var attributes = getWindow().getAttributes();
+        float rate = 0;
+        if (profile.getBoolean("refresh", false)) {
+            for (float candidate : getWindowManager().getDefaultDisplay().getSupportedRefreshRates())
+                rate = Math.max(rate, candidate);
+        }
+        if (attributes.preferredRefreshRate != rate) {
+            attributes.preferredRefreshRate = rate;
+            getWindow().setAttributes(attributes);
+        }
     }
 
     private void functionKeys() {
@@ -404,18 +505,20 @@ public final class SessionActivity extends RemoteCanvasActivity {
             boolean finger = event.isFromSource(InputDevice.SOURCE_TOUCHSCREEN)
                     && event.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER;
             if (finger) {
-                Rect area = new Rect();
-                Rect button = new Rect();
-                getCanvas().getGlobalVisibleRect(area);
-                if (controls != null) controls.getGlobalVisibleRect(button);
-                boolean inside = area.contains((int) event.getRawX(), (int) event.getRawY())
-                        && !button.contains((int) event.getRawX(), (int) event.getRawY());
                 if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                    int x = (int) event.getRawX(), y = (int) event.getRawY();
+                    boolean inside = getCanvas().getGlobalVisibleRect(area) && area.contains(x, y)
+                            && !(controls != null && controls.getGlobalVisibleRect(buttonArea) && buttonArea.contains(x, y));
+                    ignoreFinger = guardTouch && inside && !connectionStatus.isShown();
                     three = false;
                     compatibleGesture = inside && !connectionStatus.isShown();
                 }
+                if (ignoreFinger) {
+                    if (event.getActionMasked() == MotionEvent.ACTION_UP || event.getActionMasked() == MotionEvent.ACTION_CANCEL)
+                        ignoreFinger = false;
+                    return true;
+                }
                 if (nativeTouch.isActive() || (preferNative && event.getActionMasked() == MotionEvent.ACTION_DOWN && compatibleGesture)) {
-                    int[] location = new int[2];
                     getCanvas().getLocationOnScreen(location);
                     MotionEvent local = MotionEvent.obtain(event);
                     local.offsetLocation(event.getRawX() - event.getX() - location[0], event.getRawY() - event.getY() - location[1]);
@@ -444,12 +547,13 @@ public final class SessionActivity extends RemoteCanvasActivity {
     }
 
     private void updateDisplay() {
-        if (getCanvas() == null || displayResize == null) return;
+        if (getCanvas() == null || displayResize == null || profile == null) return;
         int width = getCanvas().getWidth(), height = getCanvas().getHeight();
         RdpCommunicator backend = rdp();
         if (backend != null) backend.recordViewport(width, height);
         if (width < 200 || height < 200) return;
-        var display = com.iiordanov.bVNC.OuseDesktopPreferences.displayFor(this, width, height);
+        var display = com.iiordanov.bVNC.OuseDesktopPreferences.forSession(this, width, height,
+                profile.getInt("edge", 0), adaptive.reduced());
         displayResize.update(display.width, display.height, display.scale);
     }
 
@@ -464,6 +568,7 @@ public final class SessionActivity extends RemoteCanvasActivity {
 
     @Override protected void onStop() {
         sessionVisible = false;
+        sessionHandler.removeCallbacks(attachSession);
         if (performance != null) performance.stop();
         if (displayResize != null) displayResize.stop();
         if (getCanvas() != null) getCanvas().setRenderingEnabled(false);
@@ -484,7 +589,7 @@ public final class SessionActivity extends RemoteCanvasActivity {
     @Override protected void onResume() {
         super.onResume();
         deskKeys.resume();
-        preferNative = options().getBoolean("ouseNative", true);
+        applyPreferences();
         onKeyboardRoutingChanged(WindowsKeyCaptureService.isAndroidKeyboardMode(this));
         if (keyboardHealth != null) keyboardHealth.start();
         if (displayResize != null) {

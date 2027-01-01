@@ -314,7 +314,17 @@ public class RdpCommunicator extends RfbConnectable implements RdpKeyboardMapper
     }
 
     @Override
-    public synchronized void writePointerEvent(int x, int y, int metaState, int pointerMask, boolean rel) {
+    public void writePointerEvent(int x, int y, int metaState, int pointerMask, boolean rel) {
+        // Unmodified movement only enqueues work. Native execution still holds the
+        // session lock, and the worker checks session identity after reconnects.
+        if (metaState == 0 && (pointerMask == 0x0800 || pointerMask == (0x0800 | RemotePointer.POINTER_DOWN_MASK))) {
+            sendRemoteMouseEventOnNewThread(x, y, pointerMask, 0);
+            return;
+        }
+        orderedPointer(x, y, metaState, pointerMask);
+    }
+
+    private synchronized void orderedPointer(int x, int y, int metaState, int pointerMask) {
         boolean down = (pointerMask & RemotePointer.POINTER_DOWN_MASK) != 0;
         if (down) {
             sendModifierKeys(metaState, true);
@@ -336,7 +346,8 @@ public class RdpCommunicator extends RfbConnectable implements RdpKeyboardMapper
         // DOWN on a drag move is local state, not another button transition.
         boolean hover = pointerMask == 0x0800 && metaState == 0;
         int flags = pointerMask == (0x0800 | RemotePointer.POINTER_DOWN_MASK) ? 0x0800 : pointerMask;
-        runMethodOnInputThread(hover, () -> sendRemoteMouseEvent(x, y, flags));
+        boolean drag = mergeDrag && metaState == 0 && pointerMask == (0x0800 | RemotePointer.POINTER_DOWN_MASK);
+        runMethodOnInputThread(hover ? 1 : drag ? 2 : 0, () -> sendRemoteMouseEvent(x, y, flags));
     }
 
     private synchronized void sendRemoteMouseEvent(int x, int y, int pointerMask) {
@@ -456,15 +467,36 @@ public class RdpCommunicator extends RfbConnectable implements RdpKeyboardMapper
     }
 
     private void runMethodOnInputThread(Runnable runnable) {
-        runMethodOnInputThread(false, runnable);
+        runMethodOnInputThread(0, runnable);
     }
 
-    private void runMethodOnInputThread(boolean hover, Runnable runnable) {
+    private volatile boolean mergeDrag, sampleTimings;
+    private final java.util.concurrent.atomic.AtomicLong queuePeak = new java.util.concurrent.atomic.AtomicLong();
+    private final java.util.concurrent.atomic.AtomicLong copyPeak = new java.util.concurrent.atomic.AtomicLong();
+
+    public void mergeDragMoves(boolean enabled) { mergeDrag = enabled; }
+    public void sampleTimings(boolean enabled) {
+        sampleTimings = enabled;
+        if (!enabled) { queuePeak.set(0); copyPeak.set(0); }
+    }
+    public long takeQueuePeak() { return queuePeak.getAndSet(0); }
+    public long takeCopyPeak() { return copyPeak.getAndSet(0); }
+
+    private static void recordPeak(java.util.concurrent.atomic.AtomicLong peak, long value) {
+        long previous;
+        do { previous = peak.get(); } while (value > previous && !peak.compareAndSet(previous, value));
+    }
+
+    private void runMethodOnInputThread(int kind, Runnable runnable) {
         SessionState owner = session;
         if (disconnectRequested || owner == null || inputExecutor.isShutdown()) return;
-        inputQueue.enqueue(owner, hover, () -> {
+        long start = sampleTimings ? System.nanoTime() : 0;
+        inputQueue.enqueue(owner, kind, () -> {
             synchronized (RdpCommunicator.this) {
-                if (!disconnectRequested && isInNormalProtocol && session == owner) runnable.run();
+                if (!disconnectRequested && isInNormalProtocol && session == owner) {
+                    if (start != 0 && sampleTimings) recordPeak(queuePeak, System.nanoTime() - start);
+                    runnable.run();
+                }
             }
         });
     }
@@ -924,7 +956,9 @@ public class RdpCommunicator extends RfbConnectable implements RdpKeyboardMapper
             copied = LibFreeRDP.updateGraphics(currentSession.getInstance(), bitmap,
                     left, top, right - left, bottom - top);
         }
-        if (diagnostics != null) diagnostics.frame(right - left, bottom - top, System.nanoTime() - copyStarted, copied);
+        long copyTime = System.nanoTime() - copyStarted;
+        if (sampleTimings && copied) recordPeak(copyPeak, copyTime);
+        if (diagnostics != null) diagnostics.frame(right - left, bottom - top, copyTime, copied);
         // Release the bitmap before calling back into the view (which owns resize/disposal).
         if (copied) {
             if (!receivedFirstGraphicsFrame) {

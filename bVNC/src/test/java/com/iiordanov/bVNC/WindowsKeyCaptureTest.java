@@ -44,6 +44,13 @@ public class WindowsKeyCaptureTest {
     private final WindowsKeyCapture capture = new WindowsKeyCapture();
     private final List<KeyEvent> sent = new ArrayList<>();
 
+    @Test public void missingToggleUpsDoNotSwallowUnmodifiedTyping() {
+        toggleDown(KeyEvent.META_CTRL_ON | META_ALT_ON);
+        assertTrue(capture.isAndroidKeyboardMode());
+        assertFalse(key(ACTION_DOWN, KEYCODE_E, 0, true, true));
+        assertFalse(key(ACTION_UP, KEYCODE_E, 0, true, true));
+    }
+
     @Test
     public void f12TogglesBothWaysWithoutLeakingModifiersOrRepeating() {
         int chord = KeyEvent.META_CTRL_ON | META_ALT_ON;

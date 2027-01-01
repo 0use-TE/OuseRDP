@@ -23,7 +23,25 @@ final class SessionControlsPosition {
     private float downY;
     private float startX;
     private float startY;
-    private boolean dragging;
+    private boolean dragging, autoHide, tucked;
+    private final Runnable hide = this::tuck;
+    private void tuck() {
+        if (!autoHide || dragging || button.isPressed() || button.isAccessibilityFocused()) return;
+        tucked = true;
+        place();
+    }
+
+    void setAutoHide(boolean enabled) {
+        autoHide = enabled;
+        reveal();
+    }
+
+    private void reveal() {
+        tucked = false;
+        button.removeCallbacks(hide);
+        place();
+        if (autoHide) button.postDelayed(hide, 4000);
+    }
 
     SessionControlsPosition(FrameLayout canvas, ImageButton button, int margin) {
         this.canvas = canvas;
@@ -48,6 +66,8 @@ final class SessionControlsPosition {
     private boolean handleTouch(MotionEvent event) {
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
+                reveal();
+                button.removeCallbacks(hide);
                 dragging = false;
                 downX = event.getRawX();
                 downY = event.getRawY();
@@ -68,6 +88,7 @@ final class SessionControlsPosition {
                 break;
             case MotionEvent.ACTION_UP:
             case MotionEvent.ACTION_CANCEL:
+                if (autoHide) button.postDelayed(hide, 4000);
                 if (dragging) {
                     positionX = positionX < 0.5f ? 0f : 1f;
                     place();
@@ -92,7 +113,10 @@ final class SessionControlsPosition {
         if (canvas.getWidth() == 0 || button.getWidth() == 0) {
             return;
         }
-        button.setX(margin + cutout.left + positionX * horizontalRoom());
+        float x = margin + cutout.left + positionX * horizontalRoom();
+        if (tucked) x += (positionX < .5f ? -1 : 1) * (margin + button.getWidth() / 2f);
+        button.setAlpha(tucked ? .45f : 1f);
+        button.setX(x);
         button.setY(margin + cutout.top + positionY * verticalRoom());
     }
 

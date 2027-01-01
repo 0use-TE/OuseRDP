@@ -33,6 +33,19 @@ public class RdpInputQueueTest {
         assertEquals("adowndragupbc", sent.toString());
     }
 
+    @Test public void dragAndHoverNeverReplaceEachOtherOrClicks() {
+        queue.enqueue(this, 1, () -> sent.append("hover"));
+        queue.enqueue(this, 0, () -> sent.append("down"));
+        for (int i = 0; i < 10000; i++) {
+            int x = i;
+            queue.enqueue(this, 2, () -> sent.append(x));
+        }
+        queue.enqueue(this, 1, () -> sent.append("hover"));
+        queue.enqueue(this, 0, () -> sent.append("up"));
+        drain();
+        assertEquals("hoverdown9999hoverup", sent.toString());
+    }
+
     @Test public void runningMoveCannotSwallowNextMove() {
         queue.enqueue(this, true, () -> {
             sent.append("a");

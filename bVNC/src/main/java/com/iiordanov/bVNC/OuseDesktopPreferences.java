@@ -24,6 +24,16 @@ public final class OuseDesktopPreferences {
         return resolveDisplay(width, height, densityDpi, maxEdge, scale);
     }
 
+    public static Display forSession(Context context, int width, int height, int limit, boolean reduced) {
+        int configured = limit == 0 ? readNumber(context, "ouseMaxDesktopEdge") : limit;
+        Display base = resolveDisplay(width, height, context.getResources().getDisplayMetrics().densityDpi,
+                configured, readNumber(context, "ouseWindowsScale"));
+        if (!reduced || Math.max(base.width, base.height) <= 1600) return base;
+        float ratio = 1600f / Math.max(base.width, base.height);
+        return new Display(Math.max(200, Math.round(base.width * ratio) & ~1),
+                Math.max(200, Math.round(base.height * ratio) & ~1), base.scale);
+    }
+
     static Display resolveDisplay(int width, int height, int dpi, int maxEdge, int scale) {
         if (width <= 0 || height <= 0) {
             width = 1280;

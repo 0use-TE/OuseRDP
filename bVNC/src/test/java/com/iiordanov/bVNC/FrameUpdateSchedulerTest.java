@@ -18,6 +18,18 @@ public class FrameUpdateSchedulerTest {
         void frame() { callbacks.remove(0).run(); }
     }
 
+    @Test public void directRequestsRoundOutAndMergeWithoutAnIntermediateRect() {
+        Display display = new Display();
+        FrameUpdateScheduler scheduler = new FrameUpdateScheduler(display);
+        scheduler.requestView(0, 0, Float.NaN, 1, 0, 0, 1);
+        assertTrue(display.callbacks.isEmpty());
+        scheduler.requestView(3, 3, 4, 4, 1, 1, .5f);
+        scheduler.requestView(10, 12, 1, 1, 0, 0, 1);
+        assertEquals(1, display.callbacks.size());
+        display.frame();
+        assertEquals(new Rect(0, 0, 12, 14), display.draws.get(0));
+    }
+
     @Test public void burstIncludesEveryRegionInOneDisplayFrame() {
         Display display = new Display();
         FrameUpdateScheduler scheduler = new FrameUpdateScheduler(display);

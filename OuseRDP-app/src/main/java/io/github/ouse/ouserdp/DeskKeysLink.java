@@ -16,6 +16,21 @@ final class DeskKeysLink implements ServiceConnection {
     private final Binder token = new Binder();
     private IKeyRoute service;
     private boolean resumed, bound, acknowledged;
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private int retries;
+    private int[] lastLocal = new int[0];
+    private final Runnable retry = this::rebind;
+    private void rebind() {
+        if (!resumed) return;
+        if (bound) activity.unbindService(this);
+        bound = false;
+        resume();
+    }
+
+    private void retryLater() {
+        handler.removeCallbacks(retry);
+        if (resumed && retries < 5) handler.postDelayed(retry, 250L << retries++);
+    }
     private int desired = RELEASE, sent = RELEASE, display = -1;
 
     DeskKeysLink(Activity activity) { this.activity = activity; }
@@ -33,6 +48,7 @@ final class DeskKeysLink implements ServiceConnection {
             bound = activity.bindService(new Intent().setClassName(PACKAGE, PACKAGE + ".RouteService"),
                     this, Context.BIND_AUTO_CREATE);
         } catch (SecurityException unavailable) { bound = false; }
+        if (!bound) retryLater();
     }
 
     void update(int mode) {
@@ -42,12 +58,22 @@ final class DeskKeysLink implements ServiceConnection {
                 ? desired : LOCAL;
         android.view.Display screen = activity.getWindow().getDecorView().getDisplay();
         int id = screen == null ? 0 : screen.getDisplayId();
-        if (sent == next && (next == RELEASE || display == id)) return;
+        int[] local = next == REMOTE ? com.iiordanov.bVNC.ChordRules.exceptions(KeyboardRules.prefs(activity)) : new int[0];
+        if (sent == next && (next == RELEASE || display == id) && java.util.Arrays.equals(local, lastLocal)) return;
         try {
-            acknowledged = service.setRoute(token, next, id);
+            if (local.length == 0) acknowledged = service.setRoute(token, next, id);
+            else {
+                try { acknowledged = service.configure(token, next, id, local); }
+                catch (RemoteException older) {
+                    service.setRoute(token, next, id);
+                    acknowledged = false;
+                }
+            }
+            lastLocal = local;
+            retries = 0;
             sent = next;
             display = id;
-        } catch (RemoteException | SecurityException unavailable) { disconnected(); }
+        } catch (RemoteException | SecurityException unavailable) { disconnected(); retryLater(); }
     }
 
     String status() {
@@ -58,6 +84,8 @@ final class DeskKeysLink implements ServiceConnection {
 
     void pause() {
         resumed = false;
+        handler.removeCallbacks(retry);
+        retries = 0;
         update(RELEASE);
         if (bound) activity.unbindService(this);
         bound = false;
@@ -72,16 +100,17 @@ final class DeskKeysLink implements ServiceConnection {
 
     @Override public void onServiceConnected(ComponentName name, IBinder binder) {
         if (!bound) return;
+        handler.removeCallbacks(retry);
         service = IKeyRoute.Stub.asInterface(binder);
         update(desired);
     }
 
-    @Override public void onServiceDisconnected(ComponentName name) { disconnected(); }
+    @Override public void onServiceDisconnected(ComponentName name) { disconnected(); retryLater(); }
 
     @Override public void onBindingDied(ComponentName name) {
         disconnected();
         if (bound) activity.unbindService(this);
         bound = false;
-        if (resumed) resume();
+        retryLater();
     }
 }

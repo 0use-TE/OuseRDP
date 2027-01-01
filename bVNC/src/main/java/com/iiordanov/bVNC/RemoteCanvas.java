@@ -738,7 +738,7 @@ public class RemoteCanvas extends AppCompatImageView implements Viewable {
 
     public void reDraw(float x, float y, float w, float h) {
         if (!renderingEnabled) return;
-        frameUpdates.request(FrameUpdateScheduler.viewBounds(x, y, w, h, shiftX, shiftY, getZoomFactor()));
+        frameUpdates.requestView(x, y, w, h, shiftX, shiftY, getZoomFactor());
     }
 
     /**
