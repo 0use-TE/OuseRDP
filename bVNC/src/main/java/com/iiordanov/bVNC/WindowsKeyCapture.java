@@ -194,6 +194,7 @@ final class WindowsKeyCapture {
     }
 
     void releaseKeys(KeySender sender) {
+        if (pressed.isEmpty()) return;
         List<KeyEvent> events = new ArrayList<>(pressed.values());
         awaitingRelease.addAll(pressed.keySet());
         pressed.clear();

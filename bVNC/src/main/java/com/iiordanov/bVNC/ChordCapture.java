@@ -82,6 +82,12 @@ final class ChordCapture {
         }
     }
 
+    void reset() {
+        pending.clear();
+        consumed.clear();
+        usedModifiers.clear();
+    }
+
     void release() {
         if (!pending.isEmpty()) for (int device : new ArrayList<>(pending.keySet())) cancel(device);
     }

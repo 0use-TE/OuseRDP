@@ -456,6 +456,8 @@ public final class SessionActivity extends RemoteCanvasActivity {
                 (preferNative && live && backend.isNativeTouchReady() ? "原生触摸" : "兼容手势")
                 + "\n" + KeyboardRules.shortcut(this) + " 或长按悬浮球切换键盘");
         column.addView(state);
+        if (KeyboardServiceHealth.state(this) == KeyboardServiceHealth.State.UNAVAILABLE)
+            buttons(column, "键盘服务异常 · 查看恢复方法", (Runnable) () -> KeyboardServiceHealth.showRecovery(this));
         if (Build.VERSION.SDK_INT >= 26) {
             boolean lock = profile.getBoolean("captureMouse", false);
             state.append("\n锁定后，右键和中键同时按下可打开此面板");

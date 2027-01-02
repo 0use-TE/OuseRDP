@@ -145,7 +145,8 @@ public final class KeyboardActivity extends AppCompatActivity implements Windows
         heldDevice = e.getDeviceId();
         heldCode = e.getKeyCode();
         selected = KeyboardRules.id(e);
-        label = e.getDevice().getName() + " · " + KeyEvent.keyCodeToString(heldCode) + " / " + e.getScanCode();
+        android.view.InputDevice device = e.getDevice();
+        label = (device == null ? "外接键盘" : device.getName()) + " · " + KeyEvent.keyCodeToString(heldCode) + " / " + e.getScanCode();
         int target = KeyboardRules.target(rules, e);
         int resolved = KeyboardRules.detected(e);
         String destination = target == KeyboardRules.LOCAL ? "Android"

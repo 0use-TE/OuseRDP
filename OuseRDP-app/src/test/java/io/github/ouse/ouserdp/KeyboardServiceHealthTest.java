@@ -40,6 +40,24 @@ public class KeyboardServiceHealthTest {
     }
     private void grant() { Shadows.shadowOf(app).grantPermissions(Manifest.permission.WRITE_SECURE_SETTINGS); }
 
+    @Test public void neverRemoveTheOnlyEnabledService() {
+        grant();
+        enabled(own.flattenToString());
+        assertFalse(KeyboardServiceHealth.recover(app));
+        assertEquals(own.flattenToString(), enabled());
+    }
+
+    @Test public void staleListingWithGlobalOffDoesNotEnableAccessibility() {
+        grant();
+        enabled(own.flattenToString() + ":" + other);
+        Settings.Secure.putInt(app.getContentResolver(), Settings.Secure.ACCESSIBILITY_ENABLED, 0);
+        Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(5));
+        KeyboardServiceHealth.poll(app);
+        assertEquals(KeyboardServiceHealth.State.UNAVAILABLE, KeyboardServiceHealth.state(app));
+        assertEquals(own.flattenToString() + ":" + other, enabled());
+        assertEquals(0, Settings.Secure.getInt(app.getContentResolver(), Settings.Secure.ACCESSIBILITY_ENABLED, 1));
+    }
+
     @Test public void matchesExactComponentsAndPreservesOtherServices() {
         ComponentName target = new ComponentName("example", "example.KeyService");
         String list = other + ":example/.KeyService:example.extra/.KeyService";
@@ -74,8 +92,11 @@ public class KeyboardServiceHealthTest {
             Shadows.shadowOf(manager).setEnabledAccessibilityServiceList(java.util.List.of());
             assertEquals(KeyboardServiceHealth.State.RUNNING, KeyboardServiceHealth.state(app));
             grant();
+            var prefs = app.getSharedPreferences("keyboardServiceHealth", 0);
+            prefs.edit().putBoolean("pendingRecovery", true).commit();
             String before = enabled();
             KeyboardServiceHealth.poll(app);
+            assertFalse(prefs.getBoolean("pendingRecovery", false));
             assertEquals(before, enabled());
         }
     }

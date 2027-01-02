@@ -15,6 +15,74 @@ import static org.mockito.Mockito.*;
 @RunWith(RobolectricTestRunner.class)
 @Config(application = Application.class, sdk = 28)
 public class WindowsKeyCaptureServiceTest {
+    @Test public void twoMissesEnableFallbackUntilAKeyOrProbeConfirmsRecovery() {
+        var controller = Robolectric.buildService(WindowsKeyCaptureService.class).create();
+        try {
+            var service = controller.get();
+            service.onServiceConnected();
+            var binding = WindowsKeyCaptureService.binding();
+            binding.result(false);
+            assertTrue(WindowsKeyCaptureService.isConnected());
+            binding.result(false);
+            assertTrue(WindowsKeyCaptureService.hasBinding());
+            assertFalse(WindowsKeyCaptureService.isConnected());
+            service.onKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_A));
+            assertTrue(WindowsKeyCaptureService.isConnected());
+            binding.result(false);
+            binding.result(false);
+            binding.result(true);
+            assertTrue(WindowsKeyCaptureService.isConnected());
+            service.onServiceConnected();
+            binding.result(false);
+            binding.result(false);
+            assertTrue(WindowsKeyCaptureService.isConnected());
+        } finally { controller.destroy(); }
+    }
+
+    @Test public void sessionCanHandleAVisibleShortcutOnlyWhileFilterIsDown() {
+        var controller = Robolectric.buildService(WindowsKeyCaptureService.class).create();
+        var session = mock(RemoteCanvasActivity.class);
+        when(session.hasWindowFocus()).thenReturn(true);
+        when(session.canSendCapturedKeys()).thenReturn(true);
+        when(session.capturesExtendedShortcuts()).thenReturn(true);
+        var keyboard = mock(InputDevice.class);
+        when(keyboard.getKeyboardType()).thenReturn(InputDevice.KEYBOARD_TYPE_ALPHABETIC);
+        var key = event(keyboard, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_F12,
+                KeyEvent.META_CTRL_ON | KeyEvent.META_ALT_ON);
+        controller.get().onServiceConnected();
+        WindowsKeyCaptureService.attach(session);
+        try {
+            var binding = WindowsKeyCaptureService.binding();
+            assertFalse(WindowsKeyCaptureService.fallback(session, key));
+            binding.result(false);
+            binding.result(false);
+            assertTrue(WindowsKeyCaptureService.fallback(session, key));
+            controller.get().onInterrupt();
+            assertTrue(WindowsKeyCaptureService.isAndroidKeyboardMode(session));
+            binding.result(true);
+            assertFalse(WindowsKeyCaptureService.fallback(session, key));
+        } finally {
+            WindowsKeyCaptureService.detach(session);
+            controller.destroy();
+        }
+    }
+
+    @Test public void deviceFailureDoesNotEscapeOrExposeExceptionMessage() {
+        var controller = Robolectric.buildService(WindowsKeyCaptureService.class).create();
+        try {
+            var service = controller.get();
+            service.onServiceConnected();
+            KeyEvent broken = spy(new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_A));
+            doThrow(new IllegalStateException("private-input")).when(broken).getDevice();
+            assertFalse(service.onKeyEvent(broken));
+            String history = WindowsKeyCaptureService.lifecycle(service);
+            assertTrue(history.contains("key dispatch IllegalStateException"));
+            assertFalse(history.contains("private-input"));
+            assertFalse(service.onKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_A)));
+            assertTrue(WindowsKeyCaptureService.isConnected());
+        } finally { controller.destroy(); }
+    }
+
     @Test public void destroyingOldInstanceDoesNotDisconnectReplacement() {
         var oldController = Robolectric.buildService(WindowsKeyCaptureService.class).create();
         var newController = Robolectric.buildService(WindowsKeyCaptureService.class).create();

@@ -61,15 +61,18 @@ final class KeyboardServiceHealth {
     }
 
     static State state(Context context) {
-        boolean pending = context.getSharedPreferences(PREFS, 0).getBoolean(PENDING, false);
-        if (Settings.Secure.getInt(context.getContentResolver(), Settings.Secure.ACCESSIBILITY_ENABLED, 0) == 0) return State.DISABLED;
-        if (!contains(enabledServices(context), component(context))) {
-            return recovering || (pending && hasRecoveryPermission(context)) ? State.CONNECTING : State.DISABLED;
-        }
-        // The connected callback is authoritative. The manager's list can lag or
-        // be filtered on OEM builds; never restart a working service because of it.
         if (WindowsKeyCaptureService.isConnected()) return State.RUNNING;
-        return recovering || SystemClock.elapsedRealtime() < graceUntil ? State.CONNECTING : State.UNAVAILABLE;
+        if (recovering) return State.CONNECTING;
+        try {
+            boolean pending = context.getSharedPreferences(PREFS, 0).getBoolean(PENDING, false);
+            if (!contains(enabledServices(context), component(context))) {
+                return pending && hasRecoveryPermission(context) ? State.CONNECTING : State.DISABLED;
+            }
+            // A stopped service can still be listed even if the global enabled bit is zero.
+            return SystemClock.elapsedRealtime() < graceUntil ? State.CONNECTING : State.UNAVAILABLE;
+        } catch (RuntimeException inaccessible) {
+            return State.UNAVAILABLE;
+        }
     }
 
     static String summary(State state) {
@@ -77,11 +80,31 @@ final class KeyboardServiceHealth {
             case DISABLED -> "键盘服务未开启";
             case CONNECTING -> "键盘服务正在连接";
             case RUNNING -> "键盘服务运行正常";
-            case UNAVAILABLE -> "键盘服务已开启，但没有运行";
+            case UNAVAILABLE -> "键盘服务连接异常，部分快捷键可能失效";
         };
     }
 
     static void poll(Context context) {
+        WindowsKeyCaptureService.checkBinding();
+        if (WindowsKeyCaptureService.isConnected()) {
+            graceUntil = SystemClock.elapsedRealtime() + GRACE_MS;
+            // A previous process may have exited after restoring the service.
+            // Discard its marker so a later manual disable stays disabled.
+            if (!recovering) try {
+                var prefs = context.getSharedPreferences(PREFS, 0);
+                if (prefs.getBoolean(PENDING, false)) prefs.edit().remove(PENDING).apply();
+            } catch (RuntimeException unavailable) {
+                android.util.Log.w("OuseKeyboard", "Recovery storage unavailable");
+            }
+            return;
+        }
+        // A failed probe is sufficient to allow local fallback, not to toggle permissions.
+        if (WindowsKeyCaptureService.hasBinding()) return;
+        try { pollDisconnected(context); }
+        catch (RuntimeException blocked) { android.util.Log.w("OuseKeyboard", "Service check unavailable"); }
+    }
+
+    private static void pollDisconnected(Context context) {
         Context app = context.getApplicationContext();
         if (recovering) return;
         var preferences = app.getSharedPreferences(PREFS, 0);
@@ -90,7 +113,7 @@ final class KeyboardServiceHealth {
             return;
         }
         if (Settings.Secure.getInt(app.getContentResolver(), Settings.Secure.ACCESSIBILITY_ENABLED, 0) == 0) {
-            preferences.edit().remove(PENDING).commit();
+            if (preferences.getBoolean(PENDING, false)) preferences.edit().remove(PENDING).apply();
             return;
         }
         // Complete a recovery interrupted by process death before trying a new one.
@@ -106,18 +129,32 @@ final class KeyboardServiceHealth {
     }
 
     static boolean recover(Context context) {
+        try { return requestRecovery(context); }
+        catch (RuntimeException blocked) { return false; }
+    }
+
+    private static boolean requestRecovery(Context context) {
         Context app = context.getApplicationContext();
         if (recovering) return true;
-        if (!hasRecoveryPermission(app) || state(app) == State.DISABLED
-                || !contains(enabledServices(app), component(app))) return false;
+        if (WindowsKeyCaptureService.hasBinding() || WindowsKeyCaptureService.isConnected()
+                || !hasRecoveryPermission(app) ||
+                Settings.Secure.getInt(app.getContentResolver(), Settings.Secure.ACCESSIBILITY_ENABLED, 0) == 0)
+            return false;
+        String before = enabledServices(app);
+        if (!contains(before, component(app))) return false;
+        String remaining = withService(before, component(app), false);
+        // Removing the last enabled service can switch accessibility off globally and
+        // prevent restoration. Leave this case to the public system settings UI.
+        if (remaining.isEmpty()) return false;
         var preferences = app.getSharedPreferences(PREFS, 0);
         // Persist intent before disabling: a process interruption must not leave the switch off.
         if (!preferences.edit().putBoolean(PENDING, true).putLong(LAST_ATTEMPT, System.currentTimeMillis()).commit()) return false;
         recovering = true;
         graceUntil = SystemClock.elapsedRealtime() + GRACE_MS;
         try {
-            if (!Settings.Secure.putString(app.getContentResolver(), Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
-                    withService(enabledServices(app), component(app), false))) {
+            if (!before.equals(enabledServices(app)) || WindowsKeyCaptureService.hasBinding()
+                    || !Settings.Secure.putString(app.getContentResolver(),
+                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, remaining)) {
                 preferences.edit().remove(PENDING).commit();
                 recovering = false;
                 return false;
@@ -134,14 +171,19 @@ final class KeyboardServiceHealth {
 
     private static void restore(Context app) {
         try {
-            if (!hasRecoveryPermission(app)) return;
+            if (!hasRecoveryPermission(app) || WindowsKeyCaptureService.hasBinding()) {
+                app.getSharedPreferences(PREFS, 0).edit().remove(PENDING).apply();
+                return;
+            }
             if (Settings.Secure.getInt(app.getContentResolver(), Settings.Secure.ACCESSIBILITY_ENABLED, 0) == 0) {
                 app.getSharedPreferences(PREFS, 0).edit().remove(PENDING).commit();
                 return;
             }
             // Read again: preserve other services changed while our service was off.
-            if (Settings.Secure.putString(app.getContentResolver(), Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
-                    withService(enabledServices(app), component(app), true))) {
+            String current = enabledServices(app);
+            if (current == null) return;
+            if (contains(current, component(app)) || Settings.Secure.putString(app.getContentResolver(),
+                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, withService(current, component(app), true))) {
                 app.getSharedPreferences(PREFS, 0).edit().remove(PENDING).commit();
                 graceUntil = SystemClock.elapsedRealtime() + GRACE_MS;
             }
@@ -159,9 +201,16 @@ final class KeyboardServiceHealth {
             case CONNECTING -> "正在等待安卓连接键盘服务，可以稍后查看状态。";
             case UNAVAILABLE -> "关闭「OuseRDP 键盘快捷键」，再重新开启，让系统恢复连接。其他无障碍服务无需更改。";
         };
-        var dialog = new MaterialAlertDialogBuilder(activity).setTitle(summary(state))
+        var builder = new MaterialAlertDialogBuilder(activity).setTitle(summary(state))
                 .setMessage(message).setPositiveButton("打开服务设置", (d, which) -> openSettings(activity))
-                .setNegativeButton("返回", null).show();
+                .setNegativeButton("返回", null);
+        if (state == State.RUNNING || WindowsKeyCaptureService.hasBinding()) {
+            builder.setNeutralButton("重置按键状态", (d, w) -> {
+                WindowsKeyCaptureService.resetShortcuts();
+                android.widget.Toast.makeText(activity, "已释放按键并重新检查服务", android.widget.Toast.LENGTH_SHORT).show();
+            });
+        }
+        var dialog = builder.show();
         TextView text = dialog.findViewById(android.R.id.message);
         if (text != null) text.setTextSize(20);
     }
@@ -189,12 +238,16 @@ final class KeyboardServiceHealth {
         try {
             report.append("Version: ").append(context.getPackageManager().getPackageInfo(context.getPackageName(), 0).versionName).append('\n');
         } catch (PackageManager.NameNotFoundException ignored) {}
-        report.append("Android: ").append(Build.VERSION.RELEASE).append(" / ").append(Build.MODEL).append('\n')
+        report.append(WindowsKeyCaptureService.lifecycle(context));
+        try {
+            report.append("Android: ").append(Build.VERSION.RELEASE).append(" / ").append(Build.MODEL).append('\n')
                 .append("State: ").append(state(context)).append('\n')
                 .append("Authorized: ").append(contains(enabledServices(context), component(context))).append('\n')
                 .append("Bound in system: ").append(WindowsKeyCaptureService.isEnabled(context)).append('\n')
-                .append("Connected callback: ").append(WindowsKeyCaptureService.isConnected()).append('\n')
+                .append("Connected callback: ").append(WindowsKeyCaptureService.hasBinding()).append('\n')
+                .append("Filter usable: ").append(WindowsKeyCaptureService.isConnected()).append('\n')
                 .append("Recovery permission: ").append(hasRecoveryPermission(context)).append('\n');
+        } catch (RuntimeException unavailable) { report.append("Service settings unavailable\n"); }
         if (Build.VERSION.SDK_INT >= 30) {
             try {
                 ActivityManager manager = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
