@@ -28,10 +28,67 @@ import com.iiordanov.bVNC.Constants;
 import com.iiordanov.bVNC.RemoteCanvasActivity;
 import com.iiordanov.bVNC.WindowsKeyCaptureService;
 import com.iiordanov.bVNC.input.NativeTouchInput;
+import com.iiordanov.bVNC.input.CapturedMouse;
+import com.iiordanov.bVNC.input.RemoteRdpPointer;
 import com.undatech.opaque.RdpCommunicator;
 
 public final class SessionActivity extends RemoteCanvasActivity {
     private ImageButton controls;
+    private final CapturedMouse mouse = new CapturedMouse();
+    private boolean resumed, mouseRequested;
+    private float wheelRate;
+    private final Runnable mouseMenu = this::showControls;
+    private final Runnable requestMouse = () -> syncMouse();
+
+    private boolean wantsMouse() {
+        return resumed && hasWindowFocus() && profile != null && profile.getBoolean("captureMouse", false)
+                && connectionStatus != null && connectionStatus.getVisibility() == View.GONE
+                && (panel == null || !panel.isShowing())
+                && !WindowsKeyCaptureService.isAndroidKeyboardMode(this)
+                && rdp() != null && rdp().isInNormalProtocol();
+    }
+
+    private void syncMouse() {
+        if (Build.VERSION.SDK_INT < 26 || getCanvas() == null) return;
+        if (!wantsMouse()) { releaseMouse(); return; }
+        if (mouseRequested || getCanvas().hasPointerCapture()) return;
+        if (!getCanvas().requestFocus()) return;
+        mouseRequested = true;
+        getCanvas().requestPointerCapture();
+    }
+
+    private void releaseMouse() {
+        if (Build.VERSION.SDK_INT < 26 || getCanvas() == null) return;
+        if (mouseRequested || getCanvas().hasPointerCapture()) {
+            mouseRequested = false;
+            getCanvas().releasePointerCapture();
+            clearMouse();
+        }
+    }
+
+    private void clearMouse() {
+        mouse.reset();
+        if (getRemoteConnection() != null && getRemoteConnection().getPointer() instanceof RemoteRdpPointer p)
+            p.cancelHeldButtons();
+    }
+
+    @Override public void onPointerCaptureChanged(boolean captured) {
+        super.onPointerCaptureChanged(captured);
+        mouseRequested = false;
+        if (!captured) clearMouse();
+        else if (!wantsMouse()) releaseMouse();
+    }
+
+    private boolean capturedMotion(MotionEvent event) {
+        if (!wantsMouse() || !(getRemoteConnection().getPointer() instanceof RemoteRdpPointer pointer)) return true;
+        if (nativeTouch.isActive()) nativeTouch.cancel();
+        getCanvas().setNativeTouchMode(false);
+        boolean handled = mouse.handle(event, pointer, getCanvas().getZoomFactor(), getCanvas().getImageWidth(),
+                getCanvas().getImageHeight(), wheelRate, mouseMenu);
+        if (event.getActionMasked() == MotionEvent.ACTION_MOVE) getCanvas().movePanToMakePointerVisible();
+        return handled;
+    }
+
     private SessionPerformance performance;
     private SessionControlsPosition position;
     private SessionTools tools;
@@ -72,7 +129,7 @@ public final class SessionActivity extends RemoteCanvasActivity {
     private final android.hardware.input.InputManager.InputDeviceListener deviceListener = new android.hardware.input.InputManager.InputDeviceListener() {
         public void onInputDeviceAdded(int id) {}
         public void onInputDeviceChanged(int id) {}
-        public void onInputDeviceRemoved(int id) { releaseRemoteInputs(); if (nativeTouch != null) nativeTouch.cancel(); }
+        public void onInputDeviceRemoved(int id) { mouse.reset(); releaseRemoteInputs(); if (nativeTouch != null) nativeTouch.cancel(); }
     };
     private final Runnable attachSession = new Runnable() {
         @Override public void run() {
@@ -127,6 +184,7 @@ public final class SessionActivity extends RemoteCanvasActivity {
         else deskKeys.update(DeskKeysLink.route(hasWindowFocus(), false, false));
         connectionStatus.setText(stateText(state, attempt, delay));
         connectionStatus.setVisibility(state == RdpCommunicator.ConnectionState.CONNECTED ? View.GONE : View.VISIBLE);
+        syncMouse();
     }
 
     private RdpCommunicator rdp() {
@@ -181,6 +239,8 @@ public final class SessionActivity extends RemoteCanvasActivity {
         getCanvas().addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
             if (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop) updateDisplay();
         });
+        if (Build.VERSION.SDK_INT >= 26)
+            getCanvas().setOnCapturedPointerListener((v, event) -> capturedMotion(event));
         inputDevices = (android.hardware.input.InputManager) getSystemService(INPUT_SERVICE);
         inputDevices.registerInputDeviceListener(deviceListener, sessionHandler);
         FrameLayout canvas = (FrameLayout) getCanvas().getParent();
@@ -306,6 +366,7 @@ public final class SessionActivity extends RemoteCanvasActivity {
 
     private void showControls() {
         if (panel != null && panel.isShowing()) return;
+        releaseMouse();
         if (nativeTouch != null) nativeTouch.cancel();
         releaseRemoteInputs();
         RdpCommunicator backend = rdp();
@@ -323,6 +384,16 @@ public final class SessionActivity extends RemoteCanvasActivity {
                 (preferNative && live && backend.isNativeTouchReady() ? "原生触摸" : "兼容手势")
                 + "\n" + KeyboardRules.shortcut(this) + " 或长按悬浮球切换键盘");
         column.addView(state);
+        if (Build.VERSION.SDK_INT >= 26) {
+            boolean lock = profile.getBoolean("captureMouse", false);
+            state.append("\n锁定后，右键和中键同时按下可打开此面板");
+            buttons(column, lock ? "取消鼠标锁定" : "锁定鼠标，防止误触上下系统栏", (Runnable) () -> {
+                profile.edit().putBoolean("captureMouse", !lock).apply();
+                sessionHandler.post(requestMouse);
+                if (!lock) android.widget.Toast.makeText(this,
+                        "远程模式下生效，右键和中键同时按下可打开控制面板", android.widget.Toast.LENGTH_LONG).show();
+            });
+        }
         buttons(column, mode(), (Runnable) this::chooseRouting, preferNative ? "切换到鼠标" : "优先原生触摸", (Runnable) () -> {
             preferNative = !preferNative;
             profile.edit().putBoolean("native", preferNative).apply();
@@ -579,6 +650,8 @@ public final class SessionActivity extends RemoteCanvasActivity {
 
     @Override
     protected void onPause() {
+        resumed = false;
+        releaseMouse();
         deskKeys.pause();
         if (keyboardHealth != null) keyboardHealth.stop();
         if (nativeTouch != null) nativeTouch.cancel();
@@ -588,6 +661,8 @@ public final class SessionActivity extends RemoteCanvasActivity {
 
     @Override protected void onResume() {
         super.onResume();
+        resumed = true;
+        wheelRate = com.iiordanov.bVNC.OuseDesktopPreferences.scrollRate(this);
         deskKeys.resume();
         applyPreferences();
         onKeyboardRoutingChanged(WindowsKeyCaptureService.isAndroidKeyboardMode(this));
@@ -603,6 +678,7 @@ public final class SessionActivity extends RemoteCanvasActivity {
 
     @Override protected void onKeyboardRoutingChanged(boolean androidMode) {
         syncKeyboard();
+        syncMouse();
         if (keyboardStatus != null) {
             keyboardStatus.setText("键盘：Android · " + KeyboardRules.shortcut(this) + " 返回 Windows");
             keyboardStatus.setVisibility(androidMode ? View.VISIBLE : View.GONE);
@@ -631,6 +707,7 @@ public final class SessionActivity extends RemoteCanvasActivity {
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
+        syncMouse();
         syncKeyboard();
         if (!hasFocus && nativeTouch != null) nativeTouch.cancel();
     }
