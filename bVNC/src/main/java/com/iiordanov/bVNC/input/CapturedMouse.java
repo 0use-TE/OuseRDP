@@ -17,6 +17,10 @@ public final class CapturedMouse {
         remainderX = remainderY = 0;
     }
 
+    public void scrollPad(RemoteRdpPointer pointer, float distance, int meta) {
+        pointer.sendWheelDelta(wheel.take(distance), meta);
+    }
+
     static float position(int current, float remainder, float delta, float zoom, int size) {
         if (!(zoom > 0) || Float.isNaN(delta) || Float.isInfinite(delta)) return current;
         return Math.max(0, Math.min(size - 1, current + remainder + delta / zoom));

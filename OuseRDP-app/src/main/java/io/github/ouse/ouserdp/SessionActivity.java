@@ -34,6 +34,60 @@ import com.undatech.opaque.RdpCommunicator;
 
 public final class SessionActivity extends RemoteCanvasActivity {
     private ImageButton controls;
+    private final TouchpadGesture pad = new TouchpadGesture();
+    private boolean switchingTask, swallowNavigationTouch;
+    private final Runnable finishTaskSwipe = () -> {
+        if (!switchingTask) return;
+        switchingTask = false;
+        if (hasWindowFocus() && !isFinishing()) previousApp();
+    };
+
+    private void previousApp() {
+        if (!moveTaskToBack(true) && !WindowsKeyCaptureService.showAndroidOverview(this))
+            android.widget.Toast.makeText(this, "系统未允许切换应用", android.widget.Toast.LENGTH_SHORT).show();
+    }
+
+    private void padAction(int fingers, TouchpadGesture.Action action) {
+        String target = fingers == 3 ? options().getString("ousePadThree", "android")
+                : options().getString("ousePadFour", "windows");
+        if ("windows".equals(target)) {
+            switch (action) {
+                case LEFT, RIGHT -> gesture("switch", action == TouchpadGesture.Action.RIGHT);
+                case UP -> gesture("tasks", false);
+                case DOWN -> chord(0x15B, 0x44);
+            }
+        } else if ("android".equals(target)) {
+            releaseRemoteInputs();
+            switch (action) {
+                case LEFT, RIGHT -> {
+                    switchingTask = true;
+                    if (WindowsKeyCaptureService.switchAndroidTask(this, action == TouchpadGesture.Action.RIGHT)) {
+                        // If the launcher did not take focus, fall back to the previous app.
+                        sessionHandler.postDelayed(finishTaskSwipe, 650);
+                    } else {
+                        switchingTask = false;
+                        previousApp();
+                    }
+                }
+                case UP -> {
+                    if (!WindowsKeyCaptureService.showAndroidOverview(this))
+                        android.widget.Toast.makeText(this, "请启用 OuseRDP 无障碍服务以打开最近任务", android.widget.Toast.LENGTH_SHORT).show();
+                }
+                case DOWN -> {
+                    try {
+                        startActivity(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                    } catch (android.content.ActivityNotFoundException unavailable) { previousApp(); }
+                }
+            }
+        }
+    }
+
+    private void cancelTaskSwipe() {
+        switchingTask = false;
+        sessionHandler.removeCallbacks(finishTaskSwipe);
+    }
+
     private final CapturedMouse mouse = new CapturedMouse();
     private boolean resumed, mouseRequested;
     private float wheelRate;
@@ -67,6 +121,7 @@ public final class SessionActivity extends RemoteCanvasActivity {
     }
 
     private void clearMouse() {
+        pad.reset();
         mouse.reset();
         if (getRemoteConnection() != null && getRemoteConnection().getPointer() instanceof RemoteRdpPointer p)
             p.cancelHeldButtons();
@@ -83,6 +138,22 @@ public final class SessionActivity extends RemoteCanvasActivity {
         if (!wantsMouse() || !(getRemoteConnection().getPointer() instanceof RemoteRdpPointer pointer)) return true;
         if (nativeTouch.isActive()) nativeTouch.cancel();
         getCanvas().setNativeTouchMode(false);
+        if (switchingTask) return true;
+        var action = pad.handle(event, getCanvas().getWidth(), getCanvas().getHeight());
+        if (action != TouchpadGesture.Action.PASS) {
+            if (event.getActionMasked() == MotionEvent.ACTION_POINTER_DOWN && event.getPointerCount() == 2) {
+                pointer.cancelHeldButtons();
+                mouse.reset();
+            }
+            if (action == TouchpadGesture.Action.SCROLL)
+                mouse.scrollPad(pointer, pad.scroll() * wheelRate, event.getMetaState());
+            if (event.getActionMasked() == MotionEvent.ACTION_UP) {
+                int fingers = pad.fingers();
+                pad.reset();
+                if (action != TouchpadGesture.Action.HOLD) padAction(fingers, action);
+            }
+            return true;
+        }
         boolean handled = mouse.handle(event, pointer, getCanvas().getZoomFactor(), getCanvas().getImageWidth(),
                 getCanvas().getImageHeight(), wheelRate, mouseMenu);
         if (event.getActionMasked() == MotionEvent.ACTION_MOVE) getCanvas().movePanToMakePointerVisible();
@@ -129,7 +200,7 @@ public final class SessionActivity extends RemoteCanvasActivity {
     private final android.hardware.input.InputManager.InputDeviceListener deviceListener = new android.hardware.input.InputManager.InputDeviceListener() {
         public void onInputDeviceAdded(int id) {}
         public void onInputDeviceChanged(int id) {}
-        public void onInputDeviceRemoved(int id) { mouse.reset(); releaseRemoteInputs(); if (nativeTouch != null) nativeTouch.cancel(); }
+        public void onInputDeviceRemoved(int id) { pad.reset(); mouse.reset(); releaseRemoteInputs(); if (nativeTouch != null) nativeTouch.cancel(); }
     };
     private final Runnable attachSession = new Runnable() {
         @Override public void run() {
@@ -165,6 +236,7 @@ public final class SessionActivity extends RemoteCanvasActivity {
     void showConnectionState(RdpCommunicator.ConnectionState state, int attempt, int delay) {
         if (isDestroyed() || connectionStatus == null) return;
         if (state != RdpCommunicator.ConnectionState.CONNECTED) {
+            cancelTaskSwipe();
             adaptive.reset();
             if (state == RdpCommunicator.ConnectionState.RECONNECTING
                     || state == RdpCommunicator.ConnectionState.WAITING_FOR_NETWORK)
@@ -572,6 +644,11 @@ public final class SessionActivity extends RemoteCanvasActivity {
 
     @Override
     public boolean dispatchTouchEvent(MotionEvent event) {
+        // Never let a navigation swipe rejected by System UI become a Windows drag.
+        if (event.isFromSource(InputDevice.SOURCE_TOUCHSCREEN)) {
+            if (event.getActionMasked() == MotionEvent.ACTION_DOWN) swallowNavigationTouch = switchingTask;
+            if (swallowNavigationTouch) return true;
+        }
         if (nativeTouch != null && getCanvas() != null) {
             boolean finger = event.isFromSource(InputDevice.SOURCE_TOUCHSCREEN)
                     && event.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER;
@@ -651,6 +728,7 @@ public final class SessionActivity extends RemoteCanvasActivity {
     @Override
     protected void onPause() {
         resumed = false;
+        cancelTaskSwipe();
         releaseMouse();
         deskKeys.pause();
         if (keyboardHealth != null) keyboardHealth.stop();
@@ -709,6 +787,7 @@ public final class SessionActivity extends RemoteCanvasActivity {
         super.onWindowFocusChanged(hasFocus);
         syncMouse();
         syncKeyboard();
+        if (!hasFocus) cancelTaskSwipe();
         if (!hasFocus && nativeTouch != null) nativeTouch.cancel();
     }
 

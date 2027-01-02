@@ -29,6 +29,39 @@ public final class WindowsKeyCaptureService extends AccessibilityService
     private boolean inputListenerRegistered;
 
     /** Actual system binding in this process, independent of the settings switch. */
+    private static WindowsKeyCaptureService focusedService(RemoteCanvasActivity owner) {
+        return session == owner && owner.hasWindowFocus() && owner.canSendCapturedKeys()
+                ? connectedService : null;
+    }
+
+    public static boolean showAndroidOverview(RemoteCanvasActivity owner) {
+        var service = focusedService(owner);
+        return service != null && service.performGlobalAction(GLOBAL_ACTION_RECENTS);
+    }
+
+    /** Only synthesize a navigation-bar swipe in the calling foreground session. */
+    public static boolean switchAndroidTask(RemoteCanvasActivity owner, boolean right) {
+        if (android.os.Build.VERSION.SDK_INT < 29 || owner.isInMultiWindowMode()) return false;
+        var service = focusedService(owner);
+        if (service == null) return false;
+        var decor = owner.getWindow().getDecorView();
+        var insets = decor.getRootWindowInsets();
+        if (decor.getDisplay() == null || decor.getDisplay().getDisplayId() != 0 || insets == null) return false;
+        var gestures = insets.getSystemGestureInsets();
+        // A three-button navigation bar must never receive a simulated swipe.
+        if (gestures.left <= 0 || gestures.right <= 0 || gestures.bottom <= 0) return false;
+        android.graphics.Point size = new android.graphics.Point();
+        decor.getDisplay().getRealSize(size);
+        if (size.x < 200 || size.y < 200) return false;
+        var path = new android.graphics.Path();
+        path.moveTo(size.x * (right ? .26f : .74f), size.y - 2);
+        path.lineTo(size.x * (right ? .74f : .26f), size.y - 2);
+        var gesture = new android.accessibilityservice.GestureDescription.Builder()
+                .addStroke(new android.accessibilityservice.GestureDescription.StrokeDescription(path, 0, 180))
+                .build();
+        return service.dispatchGesture(gesture, null, null);
+    }
+
     public static boolean isConnected() { return connectedService != null; }
     private static java.lang.ref.WeakReference<RemoteCanvasActivity> modeOwner = new java.lang.ref.WeakReference<>(null);
 
